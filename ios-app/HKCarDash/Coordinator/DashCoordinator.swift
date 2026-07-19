@@ -69,6 +69,7 @@ final class DashCoordinator: NSObject, ObservableObject {
     }
 
     func pair() {
+        central.enableReconnect()   // undo a previous 取消配對
         central.startPairing()
         hasPairedDevice = central.hasPairedDevice
     }
@@ -112,6 +113,7 @@ final class DashCoordinator: NSObject, ObservableObject {
         // Ensure a connection (uses retrieve-not-scan so it works even when the
         // device is already bonded/connected); token is written on discovery,
         // and immediately if the link is already up.
+        central.enableReconnect()   // undo a previous 取消配對
         central.ensureConnected()
         central.writeAuthToken()
         hasPairedDevice = central.hasPairedDevice
@@ -407,7 +409,8 @@ extension DashCoordinator: DashCentralDelegate {
 
     nonisolated func dashCentralDisconnected(_ central: DashCentral) {
         Task { @MainActor in
-            connectionState = "已斷線（等待重連）"
+            // After 取消配對 there's no reconnect coming — say so plainly.
+            connectionState = central.willReconnect ? "已斷線（等待重連）" : "未連接"
             linkReady = false
         }
     }

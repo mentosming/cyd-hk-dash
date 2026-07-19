@@ -53,6 +53,11 @@ final class DashCentral: NSObject {
     var deviceProtocolVersion: UInt8 { lastStatus?.protocolVersion ?? 0 }
 
     private(set) var isConnected = false
+    // Auto-reconnect stays on until the user explicitly taps 取消配對. Without
+    // this, cancelPeripheralConnection() → didDisconnect → startPairing() would
+    // immediately re-scan and reconnect, so unpair could never stick.
+    private var autoReconnect = true
+    var willReconnect: Bool { autoReconnect }
     var hasPairedDevice: Bool {
         UserDefaults.standard.string(forKey: Self.savedPeripheralKey) != nil
     }
@@ -77,10 +82,16 @@ final class DashCentral: NSObject {
     }
 
     func forgetDevice() {
+        autoReconnect = false                       // user intent: stay disconnected
+        if central.isScanning { central.stopScan() }
         if let p = peripheral { central.cancelPeripheralConnection(p) }
         UserDefaults.standard.removeObject(forKey: Self.savedPeripheralKey)
         peripheral = nil
+        isConnected = false
     }
+
+    /// User is (re)pairing — resume the auto-reconnect that forgetDevice() disabled.
+    func enableReconnect() { autoReconnect = true }
 
     func write(_ data: Data, to uuid: String) {
         guard let p = peripheral, let chr = characteristic(for: uuid) else {
@@ -184,7 +195,7 @@ extension DashCentral: CBCentralManagerDelegate {
         switch central.state {
         case .poweredOn:
             log("藍牙就緒")
-            ensureConnected()
+            if autoReconnect { ensureConnected() }
         case .unauthorized: log("藍牙權限被拒")
         case .poweredOff: log("藍牙已關閉")
         default: break
@@ -224,8 +235,12 @@ extension DashCentral: CBCentralManagerDelegate {
         chrScreenConfig = nil; chrWidgetData = nil; chrCardLabels = nil
         chrWifiConfig = nil; chrWifiStatus = nil
         delegate?.dashCentralDisconnected(self)
-        log("已斷線，重新掃描連接")
-        startPairing()
+        if autoReconnect {
+            log("已斷線，重新掃描連接")
+            startPairing()
+        } else {
+            log("已取消配對，停止自動連接")
+        }
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral,
