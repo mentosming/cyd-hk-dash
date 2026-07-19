@@ -44,6 +44,11 @@ constexpr char kFndUrl[] =
 constexpr char kAqhiUrl[] = "https://dashboard.data.gov.hk/api/aqhi-individual?format=json";
 constexpr char kHsiUrl[] =
     "https://query1.finance.yahoo.com/v8/finance/chart/%5EHSI?interval=1d&range=2d";
+constexpr char kFuelUrl[] =
+    "https://www.consumer.org.hk/pricewatch/oilwatch/opendata/oilprice.json";
+constexpr char kHolidayUrl[] = "https://www.1823.gov.hk/common/ical/tc.json";
+const char* const kFuelBrandsEn[] = {"Sinopec", "PetroChina", "Caltex", "Esso", "Shell"};
+const char* const kFuelTypesEn[] = {"Standard Petrol", "Premium Petrol", "Diesel"};
 constexpr uint32_t kFetchPeriodMs = 10 * 60 * 1000;  // 10 min
 constexpr uint32_t kJoinTimeoutMs = 15000;
 
@@ -127,7 +132,11 @@ bool fetchDoc(const char* url, JsonDocument& doc) {
         got += n;
       }
       buf[got] = '\0';
-      err = deserializeJson(doc, buf, got);
+      // Some feeds (1823 holidays) start with a UTF-8 BOM — skip it.
+      const char* json = buf;
+      if (got >= 3 && (uint8_t)buf[0] == 0xEF && (uint8_t)buf[1] == 0xBB &&
+          (uint8_t)buf[2] == 0xBF) { json = buf + 3; got -= 3; }
+      err = deserializeJson(doc, json, got);
       heap_caps_free(buf);
     }
   } else {
@@ -272,10 +281,116 @@ void fetchHsi() {
   log_i("netdata: hsi %u chg%d", level, change);
 }
 
+// ---- 油價 (消委會) — legacy FuelPrices state (cents[brand][type]) ----------
+proto::FuelPrices g_stFuel;
+void applyFuel(AppState& s) {
+  s.fuel = g_stFuel;
+  s.fuelReceivedMs = millis() | 1;
+  s.fuelDirty = true;
+}
+void fetchFuel() {
+  JsonDocument doc(&g_jsonAlloc);
+  if (!fetchDoc(kFuelUrl, doc)) return;
+  proto::FuelPrices fp{};
+  fp.fetch_epoch = hkclock::epochUtc();
+  for (int b = 0; b < proto::kFuelBrands; b++)
+    for (int t = 0; t < proto::kFuelTypes; t++) fp.cents[b][t] = proto::kFuelNA;
+  bool any = false;
+  for (JsonObject entry : doc.as<JsonArray>()) {
+    const char* typeEn = entry["type"]["en"] | "";
+    int t = -1;
+    for (int i = 0; i < proto::kFuelTypes; i++)
+      if (!strcmp(typeEn, kFuelTypesEn[i])) t = i;
+    if (t < 0) continue;
+    for (JsonObject p : entry["prices"].as<JsonArray>()) {
+      const char* vEn = p["vendor"]["en"] | "";
+      int b = -1;
+      for (int i = 0; i < proto::kFuelBrands; i++)
+        if (!strcmp(vEn, kFuelBrandsEn[i])) b = i;
+      if (b < 0) continue;
+      double price = atof(p["price"] | "0");
+      if (price > 0 && price < 600) {
+        fp.cents[b][t] = (uint16_t)(price * 100.0 + 0.5);
+        any = true;
+      }
+    }
+  }
+  if (!any) return;
+  g_stFuel = fp;
+  appstate::with(applyFuel);
+  log_i("netdata: fuel updated");
+}
+
+// ---- 假期 (1823 iCal) — next public holiday → Holiday widget ---------------
+int64_t daysFromCivil(int y, unsigned m, unsigned d) {  // Hinnant
+  y -= m <= 2;
+  int64_t era = (y >= 0 ? y : y - 399) / 400;
+  unsigned yoe = (unsigned)(y - era * 400);
+  unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+  unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + (int)doe - 719468;
+}
+// Map official 1823 TC names to ≤5-CJK short names (mirror of iOS shortName).
+void shortHoliday(const char* off, char* out, size_t cap) {
+  struct M { const char* full; const char* sh; };
+  static const M map[] = {
+      {"耶穌受難節", "受難節"}, {"耶穌受難節翌日", "受難節翌日"},
+      {"復活節星期一", "復活節"}, {"香港特別行政區成立紀念日", "回歸日"},
+      {"聖誕節後第一個周日", "拆禮物日"}, {"國慶日翌日", "國慶翌日"},
+  };
+  for (auto& m : map)
+    if (!strcmp(off, m.full)) { strncpy(out, m.sh, cap - 1); out[cap - 1] = '\0'; return; }
+  // else first 5 UTF-8 code points (CJK = 3 bytes → ≤15 bytes)
+  size_t i = 0, chars = 0;
+  while (off[i] && chars < 5 && i < cap - 1) {
+    unsigned char c = off[i];
+    int n = (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+    for (int k = 0; k < n && off[i]; k++) out[i] = off[i], i++;
+    chars++;
+  }
+  out[i] = '\0';
+}
+void fetchHoliday() {
+  if (hkclock::syncState() == hkclock::Sync::NEVER) return;  // need the date
+  JsonDocument doc(&g_jsonAlloc);
+  if (!fetchDoc(kHolidayUrl, doc)) return;
+  int64_t today = (int64_t)hkclock::now().days;
+  int64_t bestDays = INT64_MAX;
+  int bestMon = 0, bestDay = 0;
+  char bestName[24] = {0};
+  for (JsonObject ev : doc["vcalendar"][0]["vevent"].as<JsonArray>()) {
+    const char* ds = ev["dtstart"][0] | "";
+    if (strlen(ds) != 8) continue;
+    int y = (ds[0] - '0') * 1000 + (ds[1] - '0') * 100 + (ds[2] - '0') * 10 + (ds[3] - '0');
+    int mo = (ds[4] - '0') * 10 + (ds[5] - '0');
+    int d = (ds[6] - '0') * 10 + (ds[7] - '0');
+    int64_t hd = daysFromCivil(y, mo, d);
+    if (hd >= today && hd < bestDays) {
+      bestDays = hd;
+      bestMon = mo;
+      bestDay = d;
+      shortHoliday(ev["summary"] | "", bestName, sizeof(bestName));
+    }
+  }
+  if (bestDays == INT64_MAX) return;
+  int64_t until = bestDays - today;
+  uint8_t nameLen = (uint8_t)strlen(bestName);
+  uint8_t payload[4 + 24];
+  payload[0] = (uint8_t)(until > 254 ? 254 : until);
+  payload[1] = (uint8_t)bestMon;
+  payload[2] = (uint8_t)bestDay;
+  payload[3] = nameLen;
+  memcpy(payload + 4, bestName, nameLen);
+  pushWidget(proto::kCardHoliday, 0, payload, 4 + nameLen);
+  log_i("netdata: holiday +%lld %d/%d %s", until, bestMon, bestDay, bestName);
+}
+
 void fetchAll() {
   fetchWeather();
   fetchAqhi();
   fetchHsi();
+  fetchFuel();
+  fetchHoliday();
   // Param-needed sources (transit/tide/hospital/carpark) need the phone to push
   // their fetch params to the board first (階段 B.2).
 }
