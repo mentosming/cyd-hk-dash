@@ -15,13 +15,34 @@ final class DashCoordinator: NSObject, ObservableObject {
     @Published var hasPairedDevice = false
     @Published var needsPairing = false        // device asked us to present a token we lack
     @Published var hasToken = PairingToken.isSet
+    // Board speaks protocol v3 (screen layout / widget data). Gates the editor
+    // pushes; a v2 board still gets all the legacy payloads.
+    @Published var deviceProtoV3 = false
+    // Latest WifiStatus from the board (nil until first read/notify)
+    @Published var wifiStatus: DashProtocol.WifiStatus?
+    // Screen orientation (persisted in the App Group; the board also keeps its
+    // own NVS copy). Pushed to the board on connect and whenever the user changes it.
+    @Published var orientation: DashProtocol.Orientation =
+        DashProtocol.Orientation(rawValue: UInt8(AppGroup.defaults.integer(forKey: "displayOrientation")))
+        ?? .landscape
 
     let central = DashCentral()
     let live = LiveDataStore()            // journey + fuel, works with no display
     let meterStore = MeterStore()
     lazy var meterQuery = MeterQueryService(store: meterStore)
+    // City data (weather/air/tide/finance/hospital/carpark/transit) for the
+    // customizable dashboard + widgets. Shares HolidayService with `live`.
+    lazy var cityData = CityDataStore(holidays: live.holidays)
 
     var holidays: HolidayService { live.holidays }
+    lazy var widgetPusher: WidgetPusher = {
+        let p = WidgetPusher(central: central, holidays: live.holidays)
+        p.log = { [weak self] in self?.log($0) }
+        return p
+    }()
+
+    /// Active screen layout (stored in the App Group; default = classic pages).
+    var screenLayout: ScreenLayout { ScreenLayout.load() ?? .defaultLayout() }
 
     private var linkReady = false        // characteristics discovered
     private var lastJourneyPayload: Data?
@@ -166,6 +187,93 @@ final class DashCoordinator: NSObject, ObservableObject {
         pushTimeSyncAndJourney(force: true)
     }
 
+    /// Called by the layout editor after any change (already saved to the App
+    /// Group). Route slots may have changed, so the journey fetch set changes
+    /// too — same invalidation dance as routeConfigChanged().
+    func screenConfigChanged() {
+        live.invalidateConfigurableSlots()
+        Task { await live.refreshJourney(force: true) }
+
+        guard linkReady else { return }
+        pushSlotNames()
+        pushScreenLayout(force: true)
+        pushTimeSyncAndJourney(force: true)
+    }
+
+    /// v3: set the board's screen orientation (portrait ⇄ landscape). The board
+    /// persists it in NVS and rotates + rebuilds its UI immediately.
+    func sendOrientation(_ o: DashProtocol.Orientation) {
+        orientation = o
+        AppGroup.defaults.set(Int(o.rawValue), forKey: "displayOrientation")
+        guard deviceProtoV3 else { return }
+        central.write(DashProtocol.encodeDisplayConfig(o), to: DashProtocol.UUIDs.displayConfig)
+        log("已設定畫面方向：\(o.label)")
+    }
+
+    /// v3 M3: WiFi provisioning / OTA actions (token-gated on the board).
+    func sendWifiConfig(action: DashProtocol.WifiAction, ssid: String = "",
+                        pass: String = "") {
+        guard deviceProtoV3 else { return }
+        central.write(DashProtocol.encodeWifiConfig(action: action, ssid: ssid, pass: pass),
+                      to: DashProtocol.UUIDs.wifiConfig)
+        switch action {
+        case .storeJoinNtp: log("已推送 Wi-Fi 設定（測試連接 + 對時）")
+        case .ota: log("已要求顯示屏檢查更新（會重啟並暫時斷開藍牙）")
+        case .forget: log("已要求顯示屏忘記 Wi-Fi")
+        case .joinNtpOnly: log("已要求顯示屏對時")
+        case .homeMode: log("已切換家用模式（顯示屏自己經 WiFi 攞資料）")
+        case .carMode: log("已切換車用模式（電話做橋樑）")
+        case .scan: break  // silent — the picker polls wifiScan for results
+        }
+    }
+
+    // MARK: WiFi scan (network picker)
+    @Published var wifiScanning = false
+    @Published var wifiScanResults: [String] = []
+
+    /// Ask the board to scan nearby WiFi, then poll the result characteristic.
+    func scanWifi() {
+        guard deviceProtoV3 else { return }
+        wifiScanning = true
+        wifiScanResults = []
+        central.write(DashProtocol.encodeWifiConfig(action: .scan), to: DashProtocol.UUIDs.wifiConfig)
+        pollWifiScan(attempt: 0)
+    }
+
+    private func pollWifiScan(attempt: Int) {
+        guard attempt < 8 else {
+            wifiScanning = false
+            log("⚠️ 搜尋 Wi-Fi 讀唔到結果 — 如反覆出現，去 設定→藍牙 忘記 CYD-DASH 再重新配對")
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.wifiScanning else { return }
+            self.central.readWifiScan { data in
+                Task { @MainActor in
+                    if let data, let ssids = DashProtocol.decodeWifiScan(data), !ssids.isEmpty {
+                        self.wifiScanResults = ssids
+                        self.wifiScanning = false
+                    } else {
+                        self.pollWifiScan(attempt: attempt + 1)
+                    }
+                }
+            }
+        }
+    }
+
+    /// v3 push sequence: ScreenConfig first (FIFO guarantees it lands before
+    /// the labels/data that reference its cards), then labels, then data.
+    private func pushScreenLayout(force: Bool) {
+        guard deviceProtoV3 else { return }
+        let layout = screenLayout
+        central.write(layout.screenConfigPayload(), to: DashProtocol.UUIDs.screenConfig)
+        for chunk in DashProtocol.encodeCardLabels(layout.labelEntries()) {
+            central.write(chunk, to: DashProtocol.UUIDs.cardLabels)
+        }
+        log("已推送版面（\(layout.pages.count) 頁）")
+        widgetPusher.pushDue(layout: layout, force: force)
+    }
+
     private func pushFuelIfStale(force: Bool) {
         guard force || -lastFuelPush.timeIntervalSinceNow > 6 * 3600 else { return }
         Task {
@@ -235,8 +343,20 @@ extension DashCoordinator: DashCentralDelegate {
             linkReady = true
             if let s = status {
                 deviceInfo = "fw \(s.fwMajor).\(s.fwMinor) · 開機 \(s.uptimeS / 60) 分鐘"
+                deviceProtoV3 = s.protocolVersion >= 3
             }
             pushTimeSyncAndJourney(force: true)
+            if deviceProtoV3 {
+                pushScreenLayout(force: true)
+                // Re-assert the app's chosen orientation (the board persists its
+                // own copy, but the app is the source of truth after a reflash).
+                central.write(DashProtocol.encodeDisplayConfig(orientation),
+                              to: DashProtocol.UUIDs.displayConfig)
+                // No local layout (fresh install)? Ask the board for its
+                // active structure so the editor starts from reality.
+                if ScreenLayout.load() == nil { central.readScreenConfig() }
+                central.readWifiStatus()  // surface last OTA result / creds state
+            }
             if metersRequestPending {
                 metersRequestPending = false
                 log("執行排隊中嘅掃一掃請求")
@@ -259,6 +379,7 @@ extension DashCoordinator: DashCentralDelegate {
                 }
             case .journeyTick:
                 pushTimeSyncAndJourney()
+                widgetPusher.pushDue(layout: screenLayout, force: false)
                 // meters auto-refresh window (10 min after a manual scan)
                 if Date() < metersAutoUntil, -lastMetersRun.timeIntervalSinceNow > 110 {
                     log("咪錶自動刷新")
@@ -266,6 +387,7 @@ extension DashCoordinator: DashCentralDelegate {
                 }
             case .fullResync:
                 pushTimeSyncAndJourney(force: true)
+                pushScreenLayout(force: true)
             case .needPair:
                 // Device rejected our writes — we lack a valid token
                 if PairingToken.isSet {
@@ -286,7 +408,59 @@ extension DashCoordinator: DashCentralDelegate {
         }
     }
 
+    /// Board echoed its active layout. Adopt the STRUCTURE only when we have
+    /// no local layout (fresh install): params live app-side only, so catalog
+    /// cards come back as "reconfigure me" placeholders in the editor.
+    nonisolated func dashCentral(_ central: DashCentral, didReadScreenConfig data: Data) {
+        Task { @MainActor in
+            guard ScreenLayout.load() == nil,
+                  let pages = DashProtocol.decodeScreenConfig(data) else { return }
+            let kindByWire = Dictionary(uniqueKeysWithValues:
+                CardKind.allCases.map { ($0.wireType, $0) })
+            var layout = ScreenLayout(pages: [])
+            for p in pages {
+                var cards: [ScreenLayout.Card] = []
+                for i in 0..<DashProtocol.cardsPerPage where p.types[i] != DashProtocol.CardWire.none {
+                    guard let kind = kindByWire[p.types[i]] else { continue }
+                    cards.append(ScreenLayout.Card(kind: kind, instance: p.insts[i]))
+                }
+                if !cards.isEmpty {
+                    layout.pages.append(ScreenLayout.Page(large: p.large, cards: cards))
+                }
+            }
+            guard !layout.pages.isEmpty else { return }
+            layout.save()
+            log("已從顯示屏恢復版面結構（\(layout.pages.count) 頁）")
+        }
+    }
+
     nonisolated func dashCentral(_ central: DashCentral, log message: String) {
         Task { @MainActor in log(message) }
+    }
+
+    nonisolated func dashCentral(_ central: DashCentral,
+                                 didUpdateWifiStatus status: DashProtocol.WifiStatus) {
+        Task { @MainActor in
+            wifiStatus = status
+            log("Wi-Fi 狀態: \(Self.wifiStateText(status))")
+        }
+    }
+
+    static func wifiStateText(_ s: DashProtocol.WifiStatus) -> String {
+        switch s.state {
+        case 0: return "未設定"
+        case 1: return "已儲存 Wi-Fi"
+        case 2: return "連接中…"
+        case 3: return "已連接 (\(s.rssi) dBm)"
+        case 4: return "密碼錯誤"
+        case 5: return "搵唔到網絡"
+        case 6: return "攞 IP 失敗"
+        case 7: return "對時完成（Wi-Fi 已關）"
+        case 8: return "重啟安裝更新中…"
+        case 10: return "上次更新成功"
+        case 11: return "上次更新失敗"
+        case 12: return "記憶體不足，請用更新模式"
+        default: return "狀態 \(s.state)"
+        }
     }
 }

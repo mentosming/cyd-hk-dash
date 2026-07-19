@@ -57,14 +57,148 @@ final class MeterAnnotation: NSObject, MKAnnotation {
     init(space: MeterStore.Space) { self.space = space }
 }
 
+/// What the map shows. Persisted via @AppStorage so it sticks between visits.
+enum MapLayer: String, CaseIterable {
+    case meters, carparks, both
+    var showsMeters: Bool { self != .carparks }
+    var showsCarparks: Bool { self != .meters }
+    var title: String {
+        switch self {
+        case .meters: return "咪錶"
+        case .carparks: return "停車場"
+        case .both: return "全部"
+        }
+    }
+}
+
+final class CarparkAnnotation: NSObject, MKAnnotation {
+    let info: CarparkService.Info
+    var vacancy: CarparkService.Vacancy?
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: info.lat, longitude: info.lon)
+    }
+    var title: String? { info.name }
+    var subtitle: String? {
+        let fee = info.hourlyRate > 0 ? " · $\(info.hourlyRate)/時" : ""
+        guard let v = vacancy else { return "冇即時空位資料" + fee }
+        if v.closed { return "已滿 / 暫停" + fee }
+        if v.vacant == 0xFFFF { return "共 \(info.totalSpaces) 個車位" + fee }
+        return "空位 \(v.vacant)" + (info.totalSpaces > 0 ? " / \(info.totalSpaces)" : "") + fee
+    }
+
+    enum State { case vacant, full, unknown }
+    var state: State {
+        guard let v = vacancy, !v.closed, v.vacant != 0xFFFF else {
+            return vacancy?.closed == true ? .full : .unknown
+        }
+        return v.vacant > 0 ? .vacant : .full
+    }
+
+    init(info: CarparkService.Info) { self.info = info }
+}
+
+// MARK: - Navigation hand-off
+
+/// A tapped location the user can open in an external navigation app.
+struct NavTarget: Identifiable {
+    let id = UUID()
+    let name: String
+    let coord: CLLocationCoordinate2D
+}
+
+/// Builds driving-directions URLs for the installed navigation apps. HK sits
+/// outside the mainland GCJ-02 offset zone, so raw WGS-84 works for all three.
+enum NavApps {
+    static func appleMaps(_ t: NavTarget) {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: t.coord))
+        item.name = t.name
+        item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving])
+    }
+
+    static var googleInstalled: Bool {
+        URL(string: "comgooglemaps://").map { UIApplication.shared.canOpenURL($0) } ?? false
+    }
+    static func googleURL(_ t: NavTarget) -> URL {
+        let d = "\(t.coord.latitude),\(t.coord.longitude)"
+        if googleInstalled,
+           let u = URL(string: "comgooglemaps://?daddr=\(d)&directionsmode=driving") { return u }
+        return URL(string: "https://www.google.com/maps/dir/?api=1&destination=\(d)&travelmode=driving")!
+    }
+
+    static var amapInstalled: Bool {
+        URL(string: "iosamap://").map { UIApplication.shared.canOpenURL($0) } ?? false
+    }
+    static func amapURL(_ t: NavTarget) -> URL? {
+        guard amapInstalled else { return nil }
+        let name = t.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        return URL(string: "iosamap://navi?sourceApplication=HKCarDash"
+            + "&lat=\(t.coord.latitude)&lon=\(t.coord.longitude)&poiname=\(name)&dev=1&style=2")
+    }
+}
+
+/// High-contrast navigation-app chooser (replaces the low-contrast action sheet
+/// where teal button text washed out on the translucent background).
+struct NavChooserSheet: View {
+    let target: NavTarget
+    @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    row("Apple 地圖", "map.fill", .blue) {
+                        NavApps.appleMaps(target); dismiss()
+                    }
+                    row(NavApps.googleInstalled ? "Google Maps" : "Google Maps（網頁）",
+                        "mappin.and.ellipse", Color(red: 0.26, green: 0.52, blue: 0.96)) {
+                        openURL(NavApps.googleURL(target)); dismiss()
+                    }
+                    if let amap = NavApps.amapURL(target) {
+                        row("高德地圖", "location.north.fill", .orange) {
+                            openURL(amap); dismiss()
+                        }
+                    }
+                } header: {
+                    Text("導航去 \(target.name)")
+                }
+            }
+            .navigationTitle("揀導航 App")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+        }
+        .presentationDetents([.height(NavApps.amapURL(target) != nil ? 320 : 260)])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func row(_ name: String, _ icon: String, _ tint: Color,
+                     _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(tint).frame(width: 38, height: 38)
+                    .overlay(Image(systemName: icon).font(.system(size: 18)).foregroundStyle(.white))
+                Text(name).font(.body.weight(.medium)).foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "arrow.up.forward.app.fill")
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 4)
+        }
+    }
+}
+
 // MARK: - Screen
 
 struct MeterMapScreen: View {
     @EnvironmentObject var coordinator: DashCoordinator
+    @Environment(\.openURL) private var openURL
     @StateObject private var model = MeterMapModel()
     // @AppStorage (not DemoMode.isEnabled directly) so SwiftUI actually observes
     // the flip and we can re-source the occupancy snapshot.
     @AppStorage(DemoMode.key) private var demoEnabled = false
+    @AppStorage("mapLayer") private var layerRaw = MapLayer.both.rawValue
 
     var body: some View {
         NavigationStack {
@@ -85,9 +219,10 @@ struct MeterMapScreen: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
             }
-            .overlay(alignment: .topTrailing) { statusPill.padding(12) }
+            .overlay(alignment: .top) { layerPicker.padding(.horizontal, 12).padding(.top, 6) }
+            .overlay(alignment: .topTrailing) { statusPill.padding(.horizontal, 12).padding(.top, 52) }
             .overlay(alignment: .center) {
-                if model.tooZoomedOut {
+                if model.tooZoomedOut && model.layer.showsMeters {
                     Label("放大睇咪錶", systemImage: "plus.magnifyingglass")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.white)
@@ -97,7 +232,7 @@ struct MeterMapScreen: View {
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: model.tooZoomedOut)
-            .navigationTitle("咪錶")
+            .navigationTitle("泊車")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -110,6 +245,7 @@ struct MeterMapScreen: View {
                 }
             }
             .task {
+                model.layer = MapLayer(rawValue: layerRaw) ?? .both
                 // The restructure dropped the old ContentView.onAppear that asked
                 // for this — without it the map never shows the user's location
                 // and the 掃一掃 meter flow silently fails.
@@ -120,27 +256,52 @@ struct MeterMapScreen: View {
                 // Populate unconditionally: demo mode can be switched on later.
                 model.allSpaceIDs = coordinator.meterStore.allIDs
                 await model.refreshOccupancy(force: true)
+                await model.refreshCarparks(force: true)
 
-                // Keep occupancy fresh while the tab is on screen (the TD feed
-                // updates about every minute).
+                // Keep both feeds fresh while the tab is on screen.
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(60))
                     if Task.isCancelled { break }
                     await model.refreshOccupancy(force: true)
+                    await model.refreshCarparks(force: true)
                 }
             }
             .onChange(of: demoEnabled) { _, _ in
                 Task { await model.refreshOccupancy(force: true) }
             }
+            .onChange(of: layerRaw) { _, new in
+                model.layer = MapLayer(rawValue: new) ?? .both
+            }
+            .sheet(item: Binding(get: { model.navTarget },
+                                 set: { model.navTarget = $0 })) { t in
+                NavChooserSheet(target: t)
+            }
         }
+    }
+
+    private var layerPicker: some View {
+        Picker("顯示", selection: $layerRaw) {
+            ForEach(MapLayer.allCases, id: \.rawValue) { l in
+                Text(l.title).tag(l.rawValue)
+            }
+        }
+        .pickerStyle(.segmented)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var legend: some View {
         HStack(spacing: 8) {
-            ForEach([("有空位", Brand.green), ("已泊", Brand.red), ("暫停", Color.gray)], id: \.0) { l in
+            ForEach([("有空位", Brand.green), ("滿", Brand.red), ("未知", Color.gray)], id: \.0) { l in
                 HStack(spacing: 3) {
                     Circle().fill(l.1).frame(width: 7, height: 7)
                     Text(l.0).font(.system(size: 10)).foregroundStyle(.white)
+                }
+            }
+            if model.layer == .both {
+                Divider().frame(height: 10).overlay(.white.opacity(0.4))
+                HStack(spacing: 3) {
+                    Image(systemName: "p.square.fill").font(.system(size: 9)).foregroundStyle(.white)
+                    Text("停車場").font(.system(size: 10)).foregroundStyle(.white)
                 }
             }
         }
@@ -176,9 +337,32 @@ final class MeterMapModel: ObservableObject {
     @Published var tooZoomedOut = false
     /// Bumped whenever occupancy changes so the map view re-colours its pins.
     @Published var occupancyRevision = 0
+    /// Which layers to show (meters / carparks / both).
+    @Published var layer: MapLayer = .both
+    /// Set when a pin's navigation button is tapped → drives the app chooser.
+    @Published var navTarget: NavTarget?
+
+    // Carparks (government feed carries coordinates + live vacancy).
+    @Published var carparkInfos: [CarparkService.Info] = []
+    @Published var carparkVacancy: [String: CarparkService.Vacancy] = [:]
+    @Published var carparkRevision = 0
+    private let carparkSvc = CarparkService()
+    private var carparkAt: Date?
 
     /// Set by the view once the space DB is loaded — demo mode needs the ids.
     var allSpaceIDs: [String] = []
+
+    func refreshCarparks(force: Bool = false) async {
+        if !force, let at = carparkAt, -at.timeIntervalSinceNow < 60 { return }
+        _ = await carparkSvc.refreshInfoIfStale()
+        if carparkInfos.isEmpty {
+            carparkInfos = carparkSvc.infos.filter { $0.hasCoord }
+        }
+        let vac = await carparkSvc.refreshAllVacancy()
+        carparkVacancy = vac
+        carparkAt = Date()
+        carparkRevision += 1
+    }
 
     func refreshOccupancy(force: Bool = false) async {
         if !force, let at = occupancyAt, -at.timeIntervalSinceNow < 60 { return }
@@ -225,6 +409,8 @@ struct MeterMapView: UIViewRepresentable {
                      forAnnotationViewWithReuseIdentifier: MKMapViewDefaultAnnotationViewReuseIdentifier)
         map.register(MeterClusterView.self,
                      forAnnotationViewWithReuseIdentifier: MKMapViewDefaultClusterAnnotationViewReuseIdentifier)
+        map.register(CarparkPinView.self,
+                     forAnnotationViewWithReuseIdentifier: CarparkPinView.reuseID)
 
         // Default: Victoria Harbour. Sized in METRES, not degrees — a square
         // degree span on a 2:1 portrait screen gets expanded by MapKit to a
@@ -243,6 +429,8 @@ struct MeterMapView: UIViewRepresentable {
     func updateUIView(_ map: MKMapView, context: Context) {
         context.coordinator.applyOccupancyIfChanged()
         context.coordinator.reloadIfStoreBecameReady()
+        context.coordinator.applyLayerIfChanged()
+        context.coordinator.applyCarparksIfChanged()
     }
 
     final class Coord: NSObject, MKMapViewDelegate {
@@ -254,6 +442,9 @@ struct MeterMapView: UIViewRepresentable {
         private var shownIDs = Set<String>()
         private var lastRevision = -1
         private var didInitialLoad = false
+        private var lastLayer: MapLayer?
+        private var lastCarparkRevision = -1
+        private var carparksShown = false
 
         init(model: MeterMapModel, store: MeterStore) {
             self.model = model
@@ -283,6 +474,14 @@ struct MeterMapView: UIViewRepresentable {
         /// because 20k annotations are neither useful nor fast.
         private func syncAnnotations(in map: MKMapView) {
             guard store.count > 0 else { return }
+            // Meters hidden by the layer toggle — clear any and bail.
+            guard model.layer.showsMeters else {
+                if !shownIDs.isEmpty {
+                    map.removeAnnotations(map.annotations.compactMap { $0 as? MeterAnnotation })
+                    shownIDs.removeAll()
+                }
+                return
+            }
             let region = map.region
 
             let widthM = map.visibleMapRect.width
@@ -334,12 +533,75 @@ struct MeterMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
-            guard let m = annotation as? MeterAnnotation else { return nil }
-            let v = mapView.dequeueReusableAnnotationView(
-                withIdentifier: MKMapViewDefaultAnnotationViewReuseIdentifier,
-                for: m) as! MeterPinView
-            v.apply(m)
-            return v
+            if let m = annotation as? MeterAnnotation {
+                let v = mapView.dequeueReusableAnnotationView(
+                    withIdentifier: MKMapViewDefaultAnnotationViewReuseIdentifier, for: m) as! MeterPinView
+                v.apply(m)
+                return v
+            }
+            if let c = annotation as? CarparkAnnotation {
+                let v = mapView.dequeueReusableAnnotationView(
+                    withIdentifier: CarparkPinView.reuseID, for: c) as! CarparkPinView
+                v.apply(c)
+                return v
+            }
+            return nil
+        }
+
+        /// Callout navigation button → open the external-app chooser.
+        func mapView(_ mapView: MKMapView, annotationView view: MKAnnotationView,
+                     calloutAccessoryControlTapped control: UIControl) {
+            let target: NavTarget?
+            switch view.annotation {
+            case let m as MeterAnnotation:
+                target = NavTarget(name: m.space.street, coord: m.coordinate)
+            case let c as CarparkAnnotation:
+                target = NavTarget(name: c.info.name, coord: c.coordinate)
+            default:
+                target = nil
+            }
+            if let target { model.navTarget = target }
+        }
+
+        // MARK: carparks + layer
+
+        /// Layer toggle changed → re-evaluate both annotation sets.
+        func applyLayerIfChanged() {
+            guard lastLayer != model.layer, let map else { return }
+            lastLayer = model.layer
+            syncAnnotations(in: map)          // adds or clears meters per layer
+            syncCarparks(in: map)
+        }
+
+        /// New carpark vacancy snapshot → (re)add pins and recolour.
+        func applyCarparksIfChanged() {
+            guard lastCarparkRevision != model.carparkRevision, let map else { return }
+            lastCarparkRevision = model.carparkRevision
+            syncCarparks(in: map)
+        }
+
+        private func syncCarparks(in map: MKMapView) {
+            let existing = map.annotations.compactMap { $0 as? CarparkAnnotation }
+            guard model.layer.showsCarparks else {
+                if !existing.isEmpty { map.removeAnnotations(existing) }
+                carparksShown = false
+                return
+            }
+            if carparksShown {
+                // Just recolour with the latest vacancy.
+                for a in existing {
+                    a.vacancy = model.carparkVacancy[a.info.id]
+                    (map.view(for: a) as? CarparkPinView)?.apply(a)
+                }
+                return
+            }
+            // First show: materialise one pin per carpark that has coordinates.
+            let anns = model.carparkInfos.map { info -> CarparkAnnotation in
+                let a = CarparkAnnotation(info: info)
+                a.vacancy = model.carparkVacancy[info.id]
+                return a
+            }
+            if !anns.isEmpty { map.addAnnotations(anns); carparksShown = true }
         }
     }
 }
@@ -351,6 +613,7 @@ final class MeterPinView: MKAnnotationView {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
         clusteringIdentifier = "meter"
         canShowCallout = true
+        rightCalloutAccessoryView = Self.navButton()
         frame = CGRect(x: 0, y: 0, width: 14, height: 14)
         layer.cornerRadius = 7
         layer.borderWidth = 1.5
@@ -375,6 +638,61 @@ final class MeterPinView: MKAnnotationView {
         case .vacant: return UIColor(Brand.green)
         case .occupied: return UIColor(Brand.red)
         case .unknown: return .systemGray
+        }
+    }
+
+    /// Teal "navigate" button for the callout (shared shape for both pin types).
+    static func navButton() -> UIButton {
+        let b = UIButton(type: .system)
+        b.setImage(UIImage(systemName: "car.fill"), for: .normal)
+        b.tintColor = UIColor(Brand.teal)
+        b.frame = CGRect(x: 0, y: 0, width: 30, height: 30)
+        return b
+    }
+}
+
+/// Carpark badge — a rounded "P" tag showing the live vacant count, coloured
+/// like the meter pins (green free / red full / grey unknown). Deliberately a
+/// different shape from the round meter dots so the two layers read apart.
+final class CarparkPinView: MKAnnotationView {
+    static let reuseID = "carpark"
+    private let label = UILabel()
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        canShowCallout = true
+        rightCalloutAccessoryView = MeterPinView.navButton()
+        frame = CGRect(x: 0, y: 0, width: 26, height: 20)
+        layer.cornerRadius = 5
+        layer.borderWidth = 1.5
+        layer.borderColor = UIColor.white.cgColor
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.3
+        layer.shadowRadius = 2
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+        label.font = .systemFont(ofSize: 11, weight: .bold)
+        label.textColor = .white
+        label.textAlignment = .center
+        label.frame = bounds
+        addSubview(label)
+        collisionMode = .rectangle
+        displayPriority = .defaultHigh
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ a: CarparkAnnotation) {
+        annotation = a
+        switch a.state {
+        case .vacant:
+            label.text = a.vacancy?.vacant == 0xFFFF ? "P" : "\(a.vacancy?.vacant ?? 0)"
+            backgroundColor = UIColor(Brand.green)
+        case .full:
+            label.text = "滿"
+            backgroundColor = UIColor(Brand.red)
+        case .unknown:
+            label.text = "P"
+            backgroundColor = .systemGray
         }
     }
 }

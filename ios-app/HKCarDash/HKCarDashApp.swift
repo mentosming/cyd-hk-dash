@@ -52,7 +52,7 @@ struct RootView: View {
                 .tag(Router.Tab.dashboard)
 
             MeterMapScreen()
-                .tabItem { Label("咪錶", systemImage: "map.fill") }
+                .tabItem { Label("泊車", systemImage: "map.fill") }
                 .tag(Router.Tab.map)
 
             DeviceView()

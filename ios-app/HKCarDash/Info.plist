@@ -20,6 +20,12 @@
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>comgooglemaps</string>
+		<string>iosamap</string>
+		<string>amapuri</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

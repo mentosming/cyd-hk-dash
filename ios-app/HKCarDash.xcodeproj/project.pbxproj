@@ -7,46 +7,94 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		023C6DF7B5FA1223FC871A97 /* BoardPreviewCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 751495A1E8B59B3C88B9B42E /* BoardPreviewCards.swift */; };
 		0331452DFDA4654AF0AE2FA4 /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E09E3CF2E5258F8E9A0E455 /* AppGroup.swift */; };
 		0366A7BF2D39D04B36AB0334 /* PairingToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAE628B4F520291042E65C7D /* PairingToken.swift */; };
+		0366AD63558AE453E4DCDE90 /* EditorRenderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF0933874DB159C1B51E57DE /* EditorRenderTests.swift */; };
+		0E1CECBD7B42FD3670BF5C82 /* HospitalService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53972FD957C326E2721D2BA0 /* HospitalService.swift */; };
 		12CAAB960F1519059F2B2FFE /* HKCarDashWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D8855091A93CE1F5DBD4FAA /* HKCarDashWidgets.swift */; };
+		130B42FF8D764F3A26C23611 /* TransitCarparkWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FB6606A0CBC12F8126B4017 /* TransitCarparkWidgets.swift */; };
 		15B21608358EF42A43F90918 /* HolidayService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5A65F354561208B9192CD2 /* HolidayService.swift */; };
+		16A9E996D8F0121F90B0D8BE /* GlyphSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AA9AB8B26CD5742D10B8664 /* GlyphSet.swift */; };
+		1814FAD0F9B2104B249D75B7 /* SFPickup.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADAEAF6F1978D66AB7C665F8 /* SFPickup.swift */; };
 		1925FD2F410094F864010984 /* HKCarDashApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FD60FB433F15A20C05A5FCF /* HKCarDashApp.swift */; };
+		1E3255E389B482ACB32433FE /* WidgetPusher.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD5125D0CB589590A7400CD9 /* WidgetPusher.swift */; };
 		1EB998885CCC6E878D493550 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9A693A722ABAC48B5688550A /* Assets.xcassets */; };
+		21B04928A2336296A014D761 /* WeatherService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF8B3289E39D5C55438B22EA /* WeatherService.swift */; };
 		2347EF5970FFDE4812E05F3F /* TollEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A14BB7E73C2B68B3E0D7E3F1 /* TollEngine.swift */; };
+		31CFD79354FC9EDB4BA4E45C /* FinanceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 253961044DD9FAE13BF861D8 /* FinanceService.swift */; };
+		322C5397ED408948A5326A42 /* sf_pickup.json in Resources */ = {isa = PBXBuildFile; fileRef = 23167C1780D98F9939D59AD5 /* sf_pickup.json */; };
+		352C3BB0B0A657DEE62D2B7D /* BoardPreviewSkins.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59C5B84C4D7B29A84B1A2D44 /* BoardPreviewSkins.swift */; };
 		38FAB5162925C8A9498DD83C /* FuelPriceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */; };
 		3D5CA4683C70CCF9D6F13F34 /* OperatingPeriod.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50EC8523787F392806D43470 /* OperatingPeriod.swift */; };
 		40AB132E566D09DF66BC4552 /* WidgetTimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 038570FE9887495B5D062CF1 /* WidgetTimelineTests.swift */; };
 		4559AD4029FEDE52982BE985 /* DashCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91D21423F4373F48EFC3F724 /* DashCoordinator.swift */; };
+		4CEB41EC5B295C1AC8700CB9 /* TransitService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9063E9EF5CE2914802544F3D /* TransitService.swift */; };
 		4ED06B8ACDAA1803C6423F43 /* SlotConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 697869AF62FE31F353719F69 /* SlotConfig.swift */; };
+		4F960594686EAB7638CD0BF0 /* CarparkService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E014A41C1DB6C9DC78D572CD /* CarparkService.swift */; };
 		51B408A5AFBDB9841604B0AB /* JourneyTimeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46A30222A483D685699E9654 /* JourneyTimeService.swift */; };
 		522B0D8D78A3792A466D2FAF /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10992A67A70883137850AD33 /* SettingsView.swift */; };
 		590938312C5741B64A37E49E /* LiveDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 864B44B99A8C3FB012907371 /* LiveDataStore.swift */; };
 		5BB198DCB88BD9C36827903C /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 078972D6BBF57D77DA31511D /* DeviceView.swift */; };
 		5DFC782FC4D2AD96C08A4D3A /* JourneyTimeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46A30222A483D685699E9654 /* JourneyTimeService.swift */; };
+		602A86A8AA790B6E155309A5 /* FinanceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 253961044DD9FAE13BF861D8 /* FinanceService.swift */; };
+		66A995CE8954192886B3A1F3 /* M2ServicesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2CCE9BAB1EE4CFADD44EC6E /* M2ServicesTests.swift */; };
 		6A2F2A3CDE595E5D67623D00 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61E773032308B401F26C0ED6 /* QRScannerView.swift */; };
+		6D0639BBD91EED409F41826F /* ScreenLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C61C154FC0EEFBFE8F5007 /* ScreenLayout.swift */; };
 		6F0F5F958507216B1DED6097 /* TollEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1601D055D00C4F00433B327 /* TollEngineTests.swift */; };
+		6F9B283AFACA1F64D565EB07 /* AQHIService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD5A193C9AF34DBDD26D670B /* AQHIService.swift */; };
+		6FD291B0B87F8B72EFE91363 /* GlyphSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AA9AB8B26CD5742D10B8664 /* GlyphSet.swift */; };
+		719D015DC6715E8FB5750FA8 /* TideService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9319BE7A64808B38C88AA891 /* TideService.swift */; };
 		7284FE3A9312E3311E0CBF14 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EDF03046A12EB7DDE2538D6 /* DashboardView.swift */; };
+		776D2556BD58036BDEE9EFEE /* JourneyScanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83C4260DC27C760D82899C3E /* JourneyScanTests.swift */; };
+		7A441A56B2446BA8A742E658 /* DashboardConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE48CD0D50639D07AC70CC0A /* DashboardConfigTests.swift */; };
+		7DE78FF57135F6CA84A707E9 /* ShopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45D642DB98F28007F19A43F5 /* ShopView.swift */; };
+		8009AF93EEE484DC52C9E09A /* DashboardConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69632F5920A5CEDBB7CFA11C /* DashboardConfig.swift */; };
+		805F90E44C38E7EEEA491D78 /* WeatherWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A695D1A138CF53EC57CA124 /* WeatherWidget.swift */; };
+		8B051868C7460AB7C8F8459E /* CityDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16CF4BF8213653D6D812D4DB /* CityDataStore.swift */; };
 		8D15A9E6393605DB0B791384 /* SlotConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 697869AF62FE31F353719F69 /* SlotConfig.swift */; };
 		8D6C17FD2618123DCCA2C27A /* DashProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 144D057A4FE9478D56FC208E /* DashProtocol.swift */; };
 		90845748C1986BEFB14FBEFE /* MeterMapScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8D4BFB64ECB8DC788BEBB17 /* MeterMapScreen.swift */; };
+		94DDCE7050503213470909DF /* WeatherService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF8B3289E39D5C55438B22EA /* WeatherService.swift */; };
+		98087E00A84A5E81E954C699 /* AQHIWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE9872EE0366B91E37D8FF07 /* AQHIWidget.swift */; };
 		98CA771908DD2CC9D78B8B7B /* TollEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A14BB7E73C2B68B3E0D7E3F1 /* TollEngine.swift */; };
 		9C4FB297707DE4AF98FC2788 /* DashProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 144D057A4FE9478D56FC208E /* DashProtocol.swift */; };
 		9DAACAAB803E1F90B63F3B4E /* JourneyWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF7235D4693A9DB84C676FE2 /* JourneyWidget.swift */; };
+		A2232A06267A92C8A7FEAFD7 /* TransitCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE0DC87E80D30EC0A1934695 /* TransitCatalog.swift */; };
 		A2617909859EBF9E6699E772 /* MeterQueryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3676FB745460FA1383644B1B /* MeterQueryService.swift */; };
+		A301904C5343CDD349DF59C8 /* CarparkService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E014A41C1DB6C9DC78D572CD /* CarparkService.swift */; };
+		A5691CC3E6CBEFEED089B240 /* ProductDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E5FBE106DC40030FA0A3672 /* ProductDetailView.swift */; };
+		A6525A5F68E543E70C460624 /* Products.swift in Sources */ = {isa = PBXBuildFile; fileRef = 220B7DCF5A3085BC993CABE8 /* Products.swift */; };
 		A653014CB2448DD6A350085F /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E09E3CF2E5258F8E9A0E455 /* AppGroup.swift */; };
 		AA49C1193D928D342D19973F /* FuelPriceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */; };
+		AA57DED23085D82A6627AF2C /* DashCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DD18287B8FF7CED4B8B4799 /* DashCards.swift */; };
 		AE9A67EF421BE52C2DC86333 /* HolidayService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5A65F354561208B9192CD2 /* HolidayService.swift */; };
 		B016FF9D1BBFCB44E4F0F8BA /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6C81A3604B0A9C182314ED6 /* Brand.swift */; };
+		B0350F5CE6872FA3F036AC89 /* ScreenLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C61C154FC0EEFBFE8F5007 /* ScreenLayout.swift */; };
+		B212E497633B222572870602 /* TideService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9319BE7A64808B38C88AA891 /* TideService.swift */; };
 		B8175769A46D2E1AFEB04D00 /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6C81A3604B0A9C182314ED6 /* Brand.swift */; };
+		BCE6B468E87B3C0926D83892 /* AQHIService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD5A193C9AF34DBDD26D670B /* AQHIService.swift */; };
+		BD6A05C29668BC2EEEE9BAC8 /* ScreenLayoutEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50BD080EF9083BE5BEA16F46 /* ScreenLayoutEditorView.swift */; };
 		BEC5FFBDACF307A10991D9F7 /* DemoMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44B8C251BF9E25A7DB70F7A7 /* DemoMode.swift */; };
+		BF650288AD4F9C9F5EA762C6 /* HospitalService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53972FD957C326E2721D2BA0 /* HospitalService.swift */; };
+		BFA621F68AF547A8463F298C /* CityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6620DA32AE1ADAA2621557C9 /* CityWidget.swift */; };
 		C0E8E3223F1A471FC1E4242C /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61D813C73726C45BADD58FE8 /* OnboardingView.swift */; };
+		C23288153A481F3AD0A43D2A /* ProtocolV3Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BE0260F7EB0B9A9E3694A12 /* ProtocolV3Tests.swift */; };
 		C3052653402029D94B131227 /* TollWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0856D67606404074CD441321 /* TollWidget.swift */; };
+		C5A1714DD5F3BAD802A2890C /* WifiSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F62F415099911718294565C /* WifiSetupView.swift */; };
+		C91DE2F9E05873C2F401CEE7 /* TransitService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9063E9EF5CE2914802544F3D /* TransitService.swift */; };
+		CCC225B8889141290C8B4D88 /* UsageModeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCFF2C3ADED86355B75A4755 /* UsageModeView.swift */; };
+		CDB0371072D683D016F48299 /* CityFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BF4C1D1193F4EA15CB80C0E /* CityFormat.swift */; };
+		D40F20F46BF3401D29560F54 /* FinanceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CC9685CA48C4F4D0D058982 /* FinanceWidget.swift */; };
+		D68C85C82DE926283BE07912 /* DashboardEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC420C9B7B2CD1457EF12EB7 /* DashboardEditorView.swift */; };
 		EA426A0E57D860C1D3C20BDC /* HKCarDashWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5AB7A2EEBC8C673FBF2DD081 /* HKCarDashWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		EC08B5CBEF159AEBF3AA72B0 /* BoardPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA603A388E1A73A63724B3C7 /* BoardPreview.swift */; };
 		EF927A85818DF6B989102412 /* OperatingPeriod.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50EC8523787F392806D43470 /* OperatingPeriod.swift */; };
 		F012CB01B47B68AD136CA1BC /* DashCentral.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7079FEB49521B1EB163AB83A /* DashCentral.swift */; };
 		F105D609B5ADF1C1AF094324 /* FuelWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 955BABC77EAB029DB47FEBDF /* FuelWidget.swift */; };
+		F5260FDB449B1212B40BF273 /* DashboardConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69632F5920A5CEDBB7CFA11C /* DashboardConfig.swift */; };
 		F9CC492B26D7A27612593D12 /* MeterStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6528938140480FFDBE428B9C /* MeterStore.swift */; };
+		FB8F2016B74FD5CBA4BC988F /* CityFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BF4C1D1193F4EA15CB80C0E /* CityFormat.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -84,38 +132,75 @@
 		038570FE9887495B5D062CF1 /* WidgetTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetTimelineTests.swift; sourceTree = "<group>"; };
 		078972D6BBF57D77DA31511D /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
 		0856D67606404074CD441321 /* TollWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TollWidget.swift; sourceTree = "<group>"; };
+		0AA9AB8B26CD5742D10B8664 /* GlyphSet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlyphSet.swift; sourceTree = "<group>"; };
+		0BF4C1D1193F4EA15CB80C0E /* CityFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CityFormat.swift; sourceTree = "<group>"; };
+		0E5FBE106DC40030FA0A3672 /* ProductDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductDetailView.swift; sourceTree = "<group>"; };
 		0EDF03046A12EB7DDE2538D6 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
 		10992A67A70883137850AD33 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		144D057A4FE9478D56FC208E /* DashProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashProtocol.swift; sourceTree = "<group>"; };
+		16CF4BF8213653D6D812D4DB /* CityDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CityDataStore.swift; sourceTree = "<group>"; };
+		220B7DCF5A3085BC993CABE8 /* Products.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Products.swift; sourceTree = "<group>"; };
+		23167C1780D98F9939D59AD5 /* sf_pickup.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = sf_pickup.json; sourceTree = "<group>"; };
+		253961044DD9FAE13BF861D8 /* FinanceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinanceService.swift; sourceTree = "<group>"; };
 		3676FB745460FA1383644B1B /* MeterQueryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeterQueryService.swift; sourceTree = "<group>"; };
+		3BE0260F7EB0B9A9E3694A12 /* ProtocolV3Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolV3Tests.swift; sourceTree = "<group>"; };
 		44B8C251BF9E25A7DB70F7A7 /* DemoMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoMode.swift; sourceTree = "<group>"; };
+		45D642DB98F28007F19A43F5 /* ShopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShopView.swift; sourceTree = "<group>"; };
 		46A30222A483D685699E9654 /* JourneyTimeService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JourneyTimeService.swift; sourceTree = "<group>"; };
 		47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelPriceService.swift; sourceTree = "<group>"; };
+		50BD080EF9083BE5BEA16F46 /* ScreenLayoutEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenLayoutEditorView.swift; sourceTree = "<group>"; };
 		50EC8523787F392806D43470 /* OperatingPeriod.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperatingPeriod.swift; sourceTree = "<group>"; };
+		53972FD957C326E2721D2BA0 /* HospitalService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HospitalService.swift; sourceTree = "<group>"; };
+		59C5B84C4D7B29A84B1A2D44 /* BoardPreviewSkins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardPreviewSkins.swift; sourceTree = "<group>"; };
 		5AB7A2EEBC8C673FBF2DD081 /* HKCarDashWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = HKCarDashWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5CC9685CA48C4F4D0D058982 /* FinanceWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinanceWidget.swift; sourceTree = "<group>"; };
+		5DD18287B8FF7CED4B8B4799 /* DashCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashCards.swift; sourceTree = "<group>"; };
 		5F5A65F354561208B9192CD2 /* HolidayService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HolidayService.swift; sourceTree = "<group>"; };
+		5FB6606A0CBC12F8126B4017 /* TransitCarparkWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitCarparkWidgets.swift; sourceTree = "<group>"; };
 		5FD60FB433F15A20C05A5FCF /* HKCarDashApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HKCarDashApp.swift; sourceTree = "<group>"; };
 		61D813C73726C45BADD58FE8 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		61E773032308B401F26C0ED6 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		6528938140480FFDBE428B9C /* MeterStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeterStore.swift; sourceTree = "<group>"; };
+		6620DA32AE1ADAA2621557C9 /* CityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CityWidget.swift; sourceTree = "<group>"; };
+		69632F5920A5CEDBB7CFA11C /* DashboardConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardConfig.swift; sourceTree = "<group>"; };
 		697869AF62FE31F353719F69 /* SlotConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlotConfig.swift; sourceTree = "<group>"; };
 		7002428D5D6CBAF58ACF4D33 /* HKCarDashTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = HKCarDashTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7079FEB49521B1EB163AB83A /* DashCentral.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashCentral.swift; sourceTree = "<group>"; };
+		751495A1E8B59B3C88B9B42E /* BoardPreviewCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardPreviewCards.swift; sourceTree = "<group>"; };
 		772722E9EB549692C8CF9668 /* HKCarDash.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HKCarDash.entitlements; sourceTree = "<group>"; };
 		7D8855091A93CE1F5DBD4FAA /* HKCarDashWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HKCarDashWidgets.swift; sourceTree = "<group>"; };
 		7FEB0AE1F049B60FCBA166B3 /* HKCarDash.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HKCarDash.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		80C61C154FC0EEFBFE8F5007 /* ScreenLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenLayout.swift; sourceTree = "<group>"; };
+		83C4260DC27C760D82899C3E /* JourneyScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JourneyScanTests.swift; sourceTree = "<group>"; };
 		864B44B99A8C3FB012907371 /* LiveDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveDataStore.swift; sourceTree = "<group>"; };
+		8A695D1A138CF53EC57CA124 /* WeatherWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherWidget.swift; sourceTree = "<group>"; };
+		9063E9EF5CE2914802544F3D /* TransitService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitService.swift; sourceTree = "<group>"; };
 		91D21423F4373F48EFC3F724 /* DashCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashCoordinator.swift; sourceTree = "<group>"; };
+		9319BE7A64808B38C88AA891 /* TideService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideService.swift; sourceTree = "<group>"; };
 		955BABC77EAB029DB47FEBDF /* FuelWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelWidget.swift; sourceTree = "<group>"; };
 		9A693A722ABAC48B5688550A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		9E09E3CF2E5258F8E9A0E455 /* AppGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroup.swift; sourceTree = "<group>"; };
+		9F62F415099911718294565C /* WifiSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WifiSetupView.swift; sourceTree = "<group>"; };
 		A14BB7E73C2B68B3E0D7E3F1 /* TollEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TollEngine.swift; sourceTree = "<group>"; };
+		AA603A388E1A73A63724B3C7 /* BoardPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardPreview.swift; sourceTree = "<group>"; };
 		AC6A83CF460806628897B3DD /* HKCarDashWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HKCarDashWidgets.entitlements; sourceTree = "<group>"; };
+		AD5125D0CB589590A7400CD9 /* WidgetPusher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetPusher.swift; sourceTree = "<group>"; };
+		AD5A193C9AF34DBDD26D670B /* AQHIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AQHIService.swift; sourceTree = "<group>"; };
+		ADAEAF6F1978D66AB7C665F8 /* SFPickup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFPickup.swift; sourceTree = "<group>"; };
+		AE0DC87E80D30EC0A1934695 /* TransitCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitCatalog.swift; sourceTree = "<group>"; };
+		BF8B3289E39D5C55438B22EA /* WeatherService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherService.swift; sourceTree = "<group>"; };
+		C2CCE9BAB1EE4CFADD44EC6E /* M2ServicesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = M2ServicesTests.swift; sourceTree = "<group>"; };
 		C6C81A3604B0A9C182314ED6 /* Brand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Brand.swift; sourceTree = "<group>"; };
 		C8D4BFB64ECB8DC788BEBB17 /* MeterMapScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeterMapScreen.swift; sourceTree = "<group>"; };
+		CCFF2C3ADED86355B75A4755 /* UsageModeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageModeView.swift; sourceTree = "<group>"; };
+		CF0933874DB159C1B51E57DE /* EditorRenderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorRenderTests.swift; sourceTree = "<group>"; };
 		DAE628B4F520291042E65C7D /* PairingToken.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingToken.swift; sourceTree = "<group>"; };
 		DF7235D4693A9DB84C676FE2 /* JourneyWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JourneyWidget.swift; sourceTree = "<group>"; };
+		E014A41C1DB6C9DC78D572CD /* CarparkService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarparkService.swift; sourceTree = "<group>"; };
+		EC420C9B7B2CD1457EF12EB7 /* DashboardEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardEditorView.swift; sourceTree = "<group>"; };
+		EE48CD0D50639D07AC70CC0A /* DashboardConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardConfigTests.swift; sourceTree = "<group>"; };
 		F1601D055D00C4F00433B327 /* TollEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TollEngineTests.swift; sourceTree = "<group>"; };
+		FE9872EE0366B91E37D8FF07 /* AQHIWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AQHIWidget.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -123,14 +208,25 @@
 			isa = PBXGroup;
 			children = (
 				9E09E3CF2E5258F8E9A0E455 /* AppGroup.swift */,
+				AD5A193C9AF34DBDD26D670B /* AQHIService.swift */,
 				C6C81A3604B0A9C182314ED6 /* Brand.swift */,
+				E014A41C1DB6C9DC78D572CD /* CarparkService.swift */,
+				0BF4C1D1193F4EA15CB80C0E /* CityFormat.swift */,
+				69632F5920A5CEDBB7CFA11C /* DashboardConfig.swift */,
 				144D057A4FE9478D56FC208E /* DashProtocol.swift */,
+				253961044DD9FAE13BF861D8 /* FinanceService.swift */,
 				47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */,
+				0AA9AB8B26CD5742D10B8664 /* GlyphSet.swift */,
 				5F5A65F354561208B9192CD2 /* HolidayService.swift */,
+				53972FD957C326E2721D2BA0 /* HospitalService.swift */,
 				46A30222A483D685699E9654 /* JourneyTimeService.swift */,
 				50EC8523787F392806D43470 /* OperatingPeriod.swift */,
+				80C61C154FC0EEFBFE8F5007 /* ScreenLayout.swift */,
 				697869AF62FE31F353719F69 /* SlotConfig.swift */,
+				9319BE7A64808B38C88AA891 /* TideService.swift */,
 				A14BB7E73C2B68B3E0D7E3F1 /* TollEngine.swift */,
+				9063E9EF5CE2914802544F3D /* TransitService.swift */,
+				BF8B3289E39D5C55438B22EA /* WeatherService.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -160,6 +256,7 @@
 			isa = PBXGroup;
 			children = (
 				91D21423F4373F48EFC3F724 /* DashCoordinator.swift */,
+				AD5125D0CB589590A7400CD9 /* WidgetPusher.swift */,
 			);
 			path = Coordinator;
 			sourceTree = "<group>";
@@ -167,12 +264,23 @@
 		6121E0E0F330E4FF4B171501 /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				AA603A388E1A73A63724B3C7 /* BoardPreview.swift */,
+				751495A1E8B59B3C88B9B42E /* BoardPreviewCards.swift */,
+				59C5B84C4D7B29A84B1A2D44 /* BoardPreviewSkins.swift */,
+				EC420C9B7B2CD1457EF12EB7 /* DashboardEditorView.swift */,
 				0EDF03046A12EB7DDE2538D6 /* DashboardView.swift */,
+				5DD18287B8FF7CED4B8B4799 /* DashCards.swift */,
 				078972D6BBF57D77DA31511D /* DeviceView.swift */,
 				C8D4BFB64ECB8DC788BEBB17 /* MeterMapScreen.swift */,
 				61D813C73726C45BADD58FE8 /* OnboardingView.swift */,
+				0E5FBE106DC40030FA0A3672 /* ProductDetailView.swift */,
+				220B7DCF5A3085BC993CABE8 /* Products.swift */,
 				61E773032308B401F26C0ED6 /* QRScannerView.swift */,
+				50BD080EF9083BE5BEA16F46 /* ScreenLayoutEditorView.swift */,
 				10992A67A70883137850AD33 /* SettingsView.swift */,
+				45D642DB98F28007F19A43F5 /* ShopView.swift */,
+				CCFF2C3ADED86355B75A4755 /* UsageModeView.swift */,
+				9F62F415099911718294565C /* WifiSetupView.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -180,11 +288,13 @@
 		8EBC338C776B61779B3FBFD1 /* Services */ = {
 			isa = PBXGroup;
 			children = (
+				16CF4BF8213653D6D812D4DB /* CityDataStore.swift */,
 				44B8C251BF9E25A7DB70F7A7 /* DemoMode.swift */,
 				864B44B99A8C3FB012907371 /* LiveDataStore.swift */,
 				3676FB745460FA1383644B1B /* MeterQueryService.swift */,
 				6528938140480FFDBE428B9C /* MeterStore.swift */,
 				DAE628B4F520291042E65C7D /* PairingToken.swift */,
+				AE0DC87E80D30EC0A1934695 /* TransitCatalog.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -192,6 +302,11 @@
 		B072CE902AFE755064A691FA /* HKCarDashTests */ = {
 			isa = PBXGroup;
 			children = (
+				EE48CD0D50639D07AC70CC0A /* DashboardConfigTests.swift */,
+				CF0933874DB159C1B51E57DE /* EditorRenderTests.swift */,
+				83C4260DC27C760D82899C3E /* JourneyScanTests.swift */,
+				C2CCE9BAB1EE4CFADD44EC6E /* M2ServicesTests.swift */,
+				3BE0260F7EB0B9A9E3694A12 /* ProtocolV3Tests.swift */,
 				F1601D055D00C4F00433B327 /* TollEngineTests.swift */,
 				038570FE9887495B5D062CF1 /* WidgetTimelineTests.swift */,
 			);
@@ -204,6 +319,8 @@
 				9A693A722ABAC48B5688550A /* Assets.xcassets */,
 				772722E9EB549692C8CF9668 /* HKCarDash.entitlements */,
 				5FD60FB433F15A20C05A5FCF /* HKCarDashApp.swift */,
+				23167C1780D98F9939D59AD5 /* sf_pickup.json */,
+				ADAEAF6F1978D66AB7C665F8 /* SFPickup.swift */,
 				C9CF2DE84EDBA02E69DDB908 /* BLE */,
 				55073E8D5A7D0BB4720A8624 /* Coordinator */,
 				8EBC338C776B61779B3FBFD1 /* Services */,
@@ -223,11 +340,16 @@
 		F9A38B64DEC31FEBFD8FEE14 /* HKCarDashWidgets */ = {
 			isa = PBXGroup;
 			children = (
+				FE9872EE0366B91E37D8FF07 /* AQHIWidget.swift */,
+				6620DA32AE1ADAA2621557C9 /* CityWidget.swift */,
+				5CC9685CA48C4F4D0D058982 /* FinanceWidget.swift */,
 				955BABC77EAB029DB47FEBDF /* FuelWidget.swift */,
 				AC6A83CF460806628897B3DD /* HKCarDashWidgets.entitlements */,
 				7D8855091A93CE1F5DBD4FAA /* HKCarDashWidgets.swift */,
 				DF7235D4693A9DB84C676FE2 /* JourneyWidget.swift */,
 				0856D67606404074CD441321 /* TollWidget.swift */,
+				5FB6606A0CBC12F8126B4017 /* TransitCarparkWidgets.swift */,
+				8A695D1A138CF53EC57CA124 /* WeatherWidget.swift */,
 			);
 			path = HKCarDashWidgets;
 			sourceTree = "<group>";
@@ -340,6 +462,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				1EB998885CCC6E878D493550 /* Assets.xcassets in Resources */,
+				322C5397ED408948A5326A42 /* sf_pickup.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -350,6 +473,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7A441A56B2446BA8A742E658 /* DashboardConfigTests.swift in Sources */,
+				0366AD63558AE453E4DCDE90 /* EditorRenderTests.swift in Sources */,
+				776D2556BD58036BDEE9EFEE /* JourneyScanTests.swift in Sources */,
+				66A995CE8954192886B3A1F3 /* M2ServicesTests.swift in Sources */,
+				C23288153A481F3AD0A43D2A /* ProtocolV3Tests.swift in Sources */,
 				6F0F5F958507216B1DED6097 /* TollEngineTests.swift in Sources */,
 				40AB132E566D09DF66BC4552 /* WidgetTimelineTests.swift in Sources */,
 			);
@@ -359,19 +487,35 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BCE6B468E87B3C0926D83892 /* AQHIService.swift in Sources */,
+				98087E00A84A5E81E954C699 /* AQHIWidget.swift in Sources */,
 				A653014CB2448DD6A350085F /* AppGroup.swift in Sources */,
 				B8175769A46D2E1AFEB04D00 /* Brand.swift in Sources */,
+				4F960594686EAB7638CD0BF0 /* CarparkService.swift in Sources */,
+				FB8F2016B74FD5CBA4BC988F /* CityFormat.swift in Sources */,
+				BFA621F68AF547A8463F298C /* CityWidget.swift in Sources */,
 				8D6C17FD2618123DCCA2C27A /* DashProtocol.swift in Sources */,
+				F5260FDB449B1212B40BF273 /* DashboardConfig.swift in Sources */,
+				602A86A8AA790B6E155309A5 /* FinanceService.swift in Sources */,
+				D40F20F46BF3401D29560F54 /* FinanceWidget.swift in Sources */,
 				38FAB5162925C8A9498DD83C /* FuelPriceService.swift in Sources */,
 				F105D609B5ADF1C1AF094324 /* FuelWidget.swift in Sources */,
+				16A9E996D8F0121F90B0D8BE /* GlyphSet.swift in Sources */,
 				12CAAB960F1519059F2B2FFE /* HKCarDashWidgets.swift in Sources */,
 				15B21608358EF42A43F90918 /* HolidayService.swift in Sources */,
+				BF650288AD4F9C9F5EA762C6 /* HospitalService.swift in Sources */,
 				51B408A5AFBDB9841604B0AB /* JourneyTimeService.swift in Sources */,
 				9DAACAAB803E1F90B63F3B4E /* JourneyWidget.swift in Sources */,
 				EF927A85818DF6B989102412 /* OperatingPeriod.swift in Sources */,
+				B0350F5CE6872FA3F036AC89 /* ScreenLayout.swift in Sources */,
 				4ED06B8ACDAA1803C6423F43 /* SlotConfig.swift in Sources */,
+				B212E497633B222572870602 /* TideService.swift in Sources */,
 				98CA771908DD2CC9D78B8B7B /* TollEngine.swift in Sources */,
 				C3052653402029D94B131227 /* TollWidget.swift in Sources */,
+				130B42FF8D764F3A26C23611 /* TransitCarparkWidgets.swift in Sources */,
+				C91DE2F9E05873C2F401CEE7 /* TransitService.swift in Sources */,
+				21B04928A2336296A014D761 /* WeatherService.swift in Sources */,
+				805F90E44C38E7EEEA491D78 /* WeatherWidget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -379,17 +523,30 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				6F9B283AFACA1F64D565EB07 /* AQHIService.swift in Sources */,
 				0331452DFDA4654AF0AE2FA4 /* AppGroup.swift in Sources */,
+				EC08B5CBEF159AEBF3AA72B0 /* BoardPreview.swift in Sources */,
+				023C6DF7B5FA1223FC871A97 /* BoardPreviewCards.swift in Sources */,
+				352C3BB0B0A657DEE62D2B7D /* BoardPreviewSkins.swift in Sources */,
 				B016FF9D1BBFCB44E4F0F8BA /* Brand.swift in Sources */,
+				A301904C5343CDD349DF59C8 /* CarparkService.swift in Sources */,
+				8B051868C7460AB7C8F8459E /* CityDataStore.swift in Sources */,
+				CDB0371072D683D016F48299 /* CityFormat.swift in Sources */,
+				AA57DED23085D82A6627AF2C /* DashCards.swift in Sources */,
 				F012CB01B47B68AD136CA1BC /* DashCentral.swift in Sources */,
 				4559AD4029FEDE52982BE985 /* DashCoordinator.swift in Sources */,
 				9C4FB297707DE4AF98FC2788 /* DashProtocol.swift in Sources */,
+				8009AF93EEE484DC52C9E09A /* DashboardConfig.swift in Sources */,
+				D68C85C82DE926283BE07912 /* DashboardEditorView.swift in Sources */,
 				7284FE3A9312E3311E0CBF14 /* DashboardView.swift in Sources */,
 				BEC5FFBDACF307A10991D9F7 /* DemoMode.swift in Sources */,
 				5BB198DCB88BD9C36827903C /* DeviceView.swift in Sources */,
+				31CFD79354FC9EDB4BA4E45C /* FinanceService.swift in Sources */,
 				AA49C1193D928D342D19973F /* FuelPriceService.swift in Sources */,
+				6FD291B0B87F8B72EFE91363 /* GlyphSet.swift in Sources */,
 				1925FD2F410094F864010984 /* HKCarDashApp.swift in Sources */,
 				AE9A67EF421BE52C2DC86333 /* HolidayService.swift in Sources */,
+				0E1CECBD7B42FD3670BF5C82 /* HospitalService.swift in Sources */,
 				5DFC782FC4D2AD96C08A4D3A /* JourneyTimeService.swift in Sources */,
 				590938312C5741B64A37E49E /* LiveDataStore.swift in Sources */,
 				90845748C1986BEFB14FBEFE /* MeterMapScreen.swift in Sources */,
@@ -398,10 +555,23 @@
 				C0E8E3223F1A471FC1E4242C /* OnboardingView.swift in Sources */,
 				3D5CA4683C70CCF9D6F13F34 /* OperatingPeriod.swift in Sources */,
 				0366A7BF2D39D04B36AB0334 /* PairingToken.swift in Sources */,
+				A5691CC3E6CBEFEED089B240 /* ProductDetailView.swift in Sources */,
+				A6525A5F68E543E70C460624 /* Products.swift in Sources */,
 				6A2F2A3CDE595E5D67623D00 /* QRScannerView.swift in Sources */,
+				1814FAD0F9B2104B249D75B7 /* SFPickup.swift in Sources */,
+				6D0639BBD91EED409F41826F /* ScreenLayout.swift in Sources */,
+				BD6A05C29668BC2EEEE9BAC8 /* ScreenLayoutEditorView.swift in Sources */,
 				522B0D8D78A3792A466D2FAF /* SettingsView.swift in Sources */,
+				7DE78FF57135F6CA84A707E9 /* ShopView.swift in Sources */,
 				8D15A9E6393605DB0B791384 /* SlotConfig.swift in Sources */,
+				719D015DC6715E8FB5750FA8 /* TideService.swift in Sources */,
 				2347EF5970FFDE4812E05F3F /* TollEngine.swift in Sources */,
+				A2232A06267A92C8A7FEAFD7 /* TransitCatalog.swift in Sources */,
+				4CEB41EC5B295C1AC8700CB9 /* TransitService.swift in Sources */,
+				CCC225B8889141290C8B4D88 /* UsageModeView.swift in Sources */,
+				94DDCE7050503213470909DF /* WeatherService.swift in Sources */,
+				1E3255E389B482ACB32433FE /* WidgetPusher.swift in Sources */,
+				C5A1714DD5F3BAD802A2890C /* WifiSetupView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

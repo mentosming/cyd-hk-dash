@@ -10,6 +10,16 @@ protocol DashCentralDelegate: AnyObject {
     func dashCentral(_ central: DashCentral, didReceiveOpcode opcode: DashProtocol.Opcode)
     func dashCentralDisconnected(_ central: DashCentral)
     func dashCentral(_ central: DashCentral, log message: String)
+    /// v3: board echoed its active screen layout (raw ScreenConfig payload).
+    func dashCentral(_ central: DashCentral, didReadScreenConfig data: Data)
+    /// v3 M3: WifiStatus read/notify decoded.
+    func dashCentral(_ central: DashCentral, didUpdateWifiStatus status: DashProtocol.WifiStatus)
+}
+
+extension DashCentralDelegate {
+    func dashCentral(_ central: DashCentral, didReadScreenConfig data: Data) {}
+    func dashCentral(_ central: DashCentral,
+                     didUpdateWifiStatus status: DashProtocol.WifiStatus) {}
 }
 
 final class DashCentral: NSObject {
@@ -27,7 +37,19 @@ final class DashCentral: NSObject {
     private var chrAuth: CBCharacteristic?
     private var chrCommand: CBCharacteristic?
     private var chrStatus: CBCharacteristic?
+    private var chrScreenConfig: CBCharacteristic?
+    private var chrWidgetData: CBCharacteristic?
+    private var chrCardLabels: CBCharacteristic?
+    private var chrWifiConfig: CBCharacteristic?
+    private var chrWifiStatus: CBCharacteristic?
+    private var chrDisplayConfig: CBCharacteristic?
+    private var chrWifiScan: CBCharacteristic?
+    private var wifiScanCompletion: ((Data?) -> Void)?
     private var lastStatus: DashProtocol.DeviceStatus?
+
+    /// Board's app protocol from the last Status read (0 = unknown). All
+    /// v3-only writes (screen config / widget data / labels) gate on >= 3.
+    var deviceProtocolVersion: UInt8 { lastStatus?.protocolVersion ?? 0 }
 
     private(set) var isConnected = false
     var hasPairedDevice: Bool {
@@ -77,8 +99,40 @@ final class DashCentral: NSObject {
         case DashProtocol.UUIDs.slotNames: return chrSlotNames
         case DashProtocol.UUIDs.fuelPrices: return chrFuelPrices
         case DashProtocol.UUIDs.auth: return chrAuth
+        case DashProtocol.UUIDs.screenConfig: return chrScreenConfig
+        case DashProtocol.UUIDs.widgetData: return chrWidgetData
+        case DashProtocol.UUIDs.cardLabels: return chrCardLabels
+        case DashProtocol.UUIDs.wifiConfig: return chrWifiConfig
+        case DashProtocol.UUIDs.displayConfig: return chrDisplayConfig
         default: return nil
         }
+    }
+
+    /// v3: ask the board for its active layout (delivered via
+    /// dashCentral(_:didReadScreenConfig:)). No-op on v2 boards.
+    func readScreenConfig() {
+        guard let p = peripheral, let chr = chrScreenConfig else { return }
+        p.readValue(for: chr)
+    }
+
+    /// v3 M3: poll WifiStatus (updates also arrive via notify).
+    func readWifiScan(_ completion: @escaping (Data?) -> Void) {
+        guard let p = peripheral else { completion(nil); return }
+        guard let chr = chrWifiScan else {
+            // Characteristic missing → the OS is holding a pre-update GATT
+            // cache. Re-discover so the retry poll can find it.
+            log("⚠️ WifiScan 特徵未見 — 重新讀取 GATT")
+            p.discoverServices([CBUUID(string: DashProtocol.UUIDs.service)])
+            completion(nil)
+            return
+        }
+        wifiScanCompletion = completion
+        p.readValue(for: chr)
+    }
+
+    func readWifiStatus() {
+        guard let p = peripheral, let chr = chrWifiStatus else { return }
+        p.readValue(for: chr)
     }
 
     /// Ensure we're connected + discovered. Uses a background pending-connect
@@ -165,6 +219,8 @@ extension DashCentral: CBCentralManagerDelegate {
         chrJourney = nil; chrTimeSync = nil; chrMeters = nil
         chrSlotNames = nil; chrFuelPrices = nil; chrAuth = nil
         chrCommand = nil; chrStatus = nil
+        chrScreenConfig = nil; chrWidgetData = nil; chrCardLabels = nil
+        chrWifiConfig = nil; chrWifiStatus = nil
         delegate?.dashCentralDisconnected(self)
         log("已斷線，重新掃描連接")
         startPairing()
@@ -185,6 +241,15 @@ extension DashCentral: CBPeripheralDelegate {
         p.discoverCharacteristics(nil, for: svc)
     }
 
+    /// The board fired Service Changed (its GATT table gained a characteristic
+    /// after a firmware update). iOS invalidates the old service objects and
+    /// calls this — WITHOUT re-discovering, every stored characteristic ref is
+    /// dead and new characteristics (e.g. WifiScan) are never found.
+    func peripheral(_ p: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        log("GATT 有變 — 重新讀取特徵")
+        p.discoverServices([CBUUID(string: DashProtocol.UUIDs.service)])
+    }
+
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
         for chr in service.characteristics ?? [] {
@@ -195,6 +260,15 @@ extension DashCentral: CBPeripheralDelegate {
             case DashProtocol.UUIDs.slotNames: chrSlotNames = chr
             case DashProtocol.UUIDs.fuelPrices: chrFuelPrices = chr
             case DashProtocol.UUIDs.auth: chrAuth = chr
+            case DashProtocol.UUIDs.screenConfig: chrScreenConfig = chr
+            case DashProtocol.UUIDs.widgetData: chrWidgetData = chr
+            case DashProtocol.UUIDs.cardLabels: chrCardLabels = chr
+            case DashProtocol.UUIDs.wifiConfig: chrWifiConfig = chr
+            case DashProtocol.UUIDs.displayConfig: chrDisplayConfig = chr
+            case DashProtocol.UUIDs.wifiScan: chrWifiScan = chr
+            case DashProtocol.UUIDs.wifiStatus:
+                chrWifiStatus = chr
+                p.setNotifyValue(true, for: chr)
             case DashProtocol.UUIDs.command:
                 chrCommand = chr
                 p.setNotifyValue(true, for: chr)
@@ -228,11 +302,31 @@ extension DashCentral: CBPeripheralDelegate {
             lastStatus = DashProtocol.decodeStatus(data)
             if let s = lastStatus {
                 log("裝置 fw \(s.fwMajor).\(s.fwMinor) proto \(s.protocolVersion)")
-                if s.protocolVersion != DashProtocol.protocolVersion {
-                    log("⚠️ 協議版本唔匹配，請更新 firmware")
+                if s.protocolVersion < 2 || s.protocolVersion > 4 {
+                    // Nonsense Status = iOS is reading a stale attribute-handle
+                    // cache from an older firmware's GATT table. Data is
+                    // untrustworthy until the OS re-discovers.
+                    log("⚠️ 讀到亂碼狀態 — iOS 藍牙快取過期。請去 設定→藍牙 忘記"
+                        + " CYD-DASH，再喺 App 重新掃 QR 配對")
+                    lastStatus = nil
+                } else if s.protocolVersion < 3 {
+                    // Legacy data still flows (v2 layouts unchanged) — only the
+                    // v3 extras are gated off.
+                    log("⚠️ 顯示屏 firmware 係 v2 — 版面自訂需要更新 firmware")
+                } else if s.protocolVersion > DashProtocol.protocolVersion {
+                    log("⚠️ 顯示屏協議較新，請更新 App")
                 }
             }
             delegate?.dashCentralReady(self, status: lastStatus)
+        case DashProtocol.UUIDs.screenConfig:
+            delegate?.dashCentral(self, didReadScreenConfig: data)
+        case DashProtocol.UUIDs.wifiScan:
+            wifiScanCompletion?(data)
+            wifiScanCompletion = nil
+        case DashProtocol.UUIDs.wifiStatus:
+            if let s = DashProtocol.decodeWifiStatus(data) {
+                delegate?.dashCentral(self, didUpdateWifiStatus: s)
+            }
         case DashProtocol.UUIDs.command:
             if let op = data.first.flatMap(DashProtocol.Opcode.init(rawValue:)) {
                 delegate?.dashCentral(self, didReceiveOpcode: op)
