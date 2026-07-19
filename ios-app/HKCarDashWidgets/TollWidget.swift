@@ -8,12 +8,13 @@ struct TollEntry: TimelineEntry {
     let date: Date
     let tolls: [(crossing: TollEngine.Crossing, result: TollEngine.Result)]
     let secOfDay: Int
+    var style: WidgetSkinStyle = .classic
 }
 
-struct TollProvider: TimelineProvider {
+struct TollProvider: AppIntentTimelineProvider {
     private let holidays = HolidayService()
 
-    private func entry(at date: Date) -> TollEntry {
+    private func entry(at date: Date, style: WidgetSkinStyle) -> TollEntry {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = WidgetFormat.hkTimeZone
         let c = cal.dateComponents([.hour, .minute, .second], from: date)
@@ -24,16 +25,17 @@ struct TollProvider: TimelineProvider {
             tolls: TollEngine.Crossing.allCases.map {
                 ($0, TollEngine.query($0, secOfDay: sec, sundayOrPH: sunPH))
             },
-            secOfDay: sec)
+            secOfDay: sec,
+            style: style)
     }
 
-    func placeholder(in context: Context) -> TollEntry { entry(at: Date()) }
+    func placeholder(in context: Context) -> TollEntry { entry(at: Date(), style: .classic) }
 
-    func getSnapshot(in context: Context, completion: @escaping (TollEntry) -> Void) {
-        completion(entry(at: Date()))
+    func snapshot(for configuration: StyleIntent, in context: Context) async -> TollEntry {
+        entry(at: Date(), style: configuration.style)
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<TollEntry>) -> Void) {
+    func timeline(for configuration: StyleIntent, in context: Context) async -> Timeline<TollEntry> {
         // Walk TollEngine's next-change boundaries forward for ~12 h. Each entry
         // is scheduled exactly when a price changes (ramp steps are 2 min apart,
         // plateaus are hours), so WidgetKit renders the new price on time.
@@ -42,7 +44,7 @@ struct TollProvider: TimelineProvider {
         let horizon = cursor.addingTimeInterval(12 * 3600)
 
         while cursor < horizon, entries.count < 100 {
-            let e = entry(at: cursor)
+            let e = entry(at: cursor, style: configuration.style)
             entries.append(e)
 
             // Earliest next change across the three crossings. Land exactly on
@@ -54,7 +56,7 @@ struct TollProvider: TimelineProvider {
                 : TimeInterval(86400 - e.secOfDay)  // rolls past midnight
             cursor = cursor.addingTimeInterval(max(delta, 1))
         }
-        completion(Timeline(entries: entries, policy: .atEnd))
+        return Timeline(entries: entries, policy: .atEnd)
     }
 }
 
@@ -67,8 +69,14 @@ struct TollWidgetView: View {
         case .accessoryRectangular: lockScreenView
         case .accessoryInline:
             Text("三隧 " + entry.tolls.map { "$\($0.result.dollars)" }.joined(separator: "/"))
-        case .systemSmall: smallView
-        default: mediumView
+        default:
+            if entry.style == .skin {
+                TollSkinView(entry: entry, family: family)
+            } else if family == .systemSmall {
+                smallView
+            } else {
+                mediumView
+            }
         }
     }
 
@@ -148,9 +156,13 @@ struct TollWidgetView: View {
 
 struct TollWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "TollWidget", provider: TollProvider()) { entry in
+        AppIntentConfiguration(kind: "TollWidget", intent: StyleIntent.self,
+                               provider: TollProvider()) { entry in
             TollWidgetView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
+                .containerBackground(for: .widget) {
+                    entry.style == .skin ? AnyView(TollSkin.background)
+                                         : AnyView(Color.clear.background(.fill.tertiary))
+                }
                 .widgetURL(URL(string: "hkcardash://tab/dashboard"))
         }
         .configurationDisplayName("隧道收費")

@@ -6,14 +6,10 @@ struct WeatherEntry: TimelineEntry {
     let date: Date
     let snapshot: WeatherService.Snapshot?
     let fetchedAt: Date?
+    var style: WidgetSkinStyle = .classic
 }
 
-struct WeatherProvider: TimelineProvider {
-    private func entry() -> WeatherEntry {
-        let svc = WeatherService()
-        return WeatherEntry(date: Date(), snapshot: svc.snapshot, fetchedAt: svc.fetchedAt)
-    }
-
+struct WeatherProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> WeatherEntry {
         WeatherEntry(date: Date(),
                      snapshot: .init(tempC: 28, rhPct: 78, icon: 51, warnMask: 0,
@@ -21,17 +17,19 @@ struct WeatherProvider: TimelineProvider {
                      fetchedAt: Date())
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (WeatherEntry) -> Void) {
-        completion(context.isPreview ? placeholder(in: context) : entry())
+    func snapshot(for configuration: StyleIntent, in context: Context) async -> WeatherEntry {
+        if context.isPreview { return placeholder(in: context) }
+        let svc = WeatherService()
+        return WeatherEntry(date: Date(), snapshot: svc.snapshot,
+                            fetchedAt: svc.fetchedAt, style: configuration.style)
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<WeatherEntry>) -> Void) {
-        Task {
-            let svc = WeatherService()
-            _ = await svc.refreshIfStale()
-            let e = WeatherEntry(date: Date(), snapshot: svc.snapshot, fetchedAt: svc.fetchedAt)
-            completion(Timeline(entries: [e], policy: .after(Date().addingTimeInterval(1800))))
-        }
+    func timeline(for configuration: StyleIntent, in context: Context) async -> Timeline<WeatherEntry> {
+        let svc = WeatherService()
+        _ = await svc.refreshIfStale()
+        let e = WeatherEntry(date: Date(), snapshot: svc.snapshot,
+                             fetchedAt: svc.fetchedAt, style: configuration.style)
+        return Timeline(entries: [e], policy: .after(Date().addingTimeInterval(1800)))
     }
 }
 
@@ -40,6 +38,14 @@ struct WeatherWidgetView: View {
     let entry: WeatherEntry
 
     var body: some View {
+        if entry.style == .skin {
+            WeatherSkinView(entry: entry, family: family)
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         VStack(alignment: .leading, spacing: 4) {
             Label("天氣", systemImage: "cloud.sun.fill")
                 .font(.caption2.weight(.semibold)).foregroundStyle(Brand.teal)
@@ -78,9 +84,17 @@ struct WeatherWidgetView: View {
 
 struct WeatherWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "WeatherWidget", provider: WeatherProvider()) { entry in
+        AppIntentConfiguration(kind: "WeatherWidget", intent: StyleIntent.self,
+                               provider: WeatherProvider()) { entry in
             WeatherWidgetView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
+                .containerBackground(for: .widget) {
+                    if entry.style == .skin {
+                        WeatherSkin.background(icon: Int(entry.snapshot?.icon ?? 50),
+                                               warn: (entry.snapshot?.warnMask ?? 0) != 0)
+                    } else {
+                        Color.clear.background(.fill.tertiary)
+                    }
+                }
                 .widgetURL(URL(string: "hkcardash://tab/dashboard"))
         }
         .configurationDisplayName("天氣")

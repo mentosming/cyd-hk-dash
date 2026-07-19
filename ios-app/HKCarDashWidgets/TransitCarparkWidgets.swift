@@ -35,6 +35,7 @@ struct SelectTransitIntent: WidgetConfigurationIntent {
     static var description: IntentDescription { "喺 App「首頁卡片」加咗嘅到站收藏度揀一個。" }
 
     @Parameter(title: "收藏") var favorite: TransitFavorite?
+    @Parameter(title: "樣式", default: .classic) var style: WidgetSkinStyle
 }
 
 // MARK: - Carpark favorite entity + query
@@ -73,6 +74,7 @@ struct TransitEntry: TimelineEntry {
     let date: Date
     let lines: [(label: String, etas: TransitService.ETAs?)]
     let configured: Bool
+    var style: WidgetSkinStyle = .classic
 }
 
 struct TransitProvider: AppIntentTimelineProvider {
@@ -97,7 +99,7 @@ struct TransitProvider: AppIntentTimelineProvider {
         var fav = configuration.favorite
         if fav == nil { fav = try? await TransitFavoriteQuery().suggestedEntities().first }
         guard let fav, let card = DashboardConfig.current.card(favoriteKey: fav.id) else {
-            return TransitEntry(date: Date(), lines: [], configured: false)
+            return TransitEntry(date: Date(), lines: [], configured: false, style: configuration.style)
         }
         let svc = TransitService()
         let cap = family == .systemSmall ? 2 : 4
@@ -107,14 +109,23 @@ struct TransitProvider: AppIntentTimelineProvider {
                 ?? TransitService.cachedETAs(params: line.params)?.etas
             out.append((line.label, etas))
         }
-        return TransitEntry(date: Date(), lines: out, configured: true)
+        return TransitEntry(date: Date(), lines: out, configured: true, style: configuration.style)
     }
 }
 
 struct TransitWidgetView: View {
+    @Environment(\.widgetFamily) var family
     let entry: TransitEntry
 
     var body: some View {
+        if entry.style == .skin {
+            TransitSkinView(lines: entry.lines, configured: entry.configured, family: family)
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         VStack(alignment: .leading, spacing: 5) {
             Label("到站時間", systemImage: "bus.fill")
                 .font(.caption2.weight(.semibold)).foregroundStyle(Brand.teal)
@@ -148,7 +159,10 @@ struct TransitWidget: Widget {
         AppIntentConfiguration(kind: "TransitWidget", intent: SelectTransitIntent.self,
                                provider: TransitProvider()) { entry in
             TransitWidgetView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
+                .containerBackground(for: .widget) {
+                    entry.style == .skin ? AnyView(TransitSkin.background)
+                                         : AnyView(Color.clear.background(.fill.tertiary))
+                }
                 .widgetURL(URL(string: "hkcardash://tab/dashboard"))
         }
         .configurationDisplayName("巴士/港鐵到站")
