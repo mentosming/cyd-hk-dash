@@ -15,6 +15,11 @@
 #include "ui/calibrate.h"
 #include "ui/ui.h"
 
+// The full-screen skin renderers (native LVGL, deep create/update call chains)
+// plus BLE ticking on the Arduino loop task overflow the 8 KB default stack —
+// the canary fires as a "loopTask" panic → boot-loop. 16 KB gives headroom.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
 static uint32_t g_lastUiTickMs = 0;
 static float g_backlight = -1.0f;
 static float g_ldrEMA = -1.0f;
@@ -164,6 +169,13 @@ void loop() {
     updateBacklight();
     hkclock::persistIfDue();
     datacache::saveIfDue();
+
+    static uint32_t lastHwMs = 0;
+    if (now - lastHwMs >= 5000) {
+      lastHwMs = now;
+      log_i("loopTask stack free (min): %u bytes",
+            (unsigned)(uxTaskGetStackHighWaterMark(nullptr)));
+    }
   }
   delay(5);
 }
