@@ -25,7 +25,7 @@ namespace {
 // board fires a Service Changed indication and bonded clients (iOS) drop their
 // stale attribute-handle cache and re-discover. Independent of PROTOCOL_VERSION
 // — adding a characteristic without a protocol bump still needs a re-discover.
-constexpr uint8_t GATT_LAYOUT_VERSION = 3;  // v3: + WifiScan (0011) at end
+constexpr uint8_t GATT_LAYOUT_VERSION = 4;  // v4: + CardParams (0012) at end
 
 NimBLEServer* g_server = nullptr;
 NimBLECharacteristic* g_chrCommand = nullptr;
@@ -114,6 +114,15 @@ void applyCardLabels(AppState& s) {
     if (!s.widgets.upsertLabel(e.type, e.inst, e.label)) {
       log_w("WidgetStore full — dropped label type=0x%02X inst=%u", e.type, e.inst);
     }
+  }
+  s.widgetsDirty = true;
+}
+
+proto::CardParams g_stagedParams;
+void applyCardParams(AppState& s) {
+  for (uint8_t i = 0; i < g_stagedParams.count; i++) {
+    const proto::CardParam& e = g_stagedParams.entries[i];
+    s.widgets.upsertParams(e.type, e.inst, e.params);
   }
   s.widgetsDirty = true;
 }
@@ -292,6 +301,20 @@ class CardLabelsCB : public NimBLECharacteristicCallbacks {
       log_i("CardLabels write OK: %d labels", g_stagedLabels.count);
     } else {
       log_w("Bad cardlabels payload (%d bytes)", v.length());
+    }
+  }
+};
+
+class CardParamsCB : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* chr, NimBLEConnInfo&) override {
+    if (!writeAllowed()) return;
+    NimBLEAttValue v = chr->getValue();
+    if (proto::decodeCardParams(v.data(), v.length(), g_stagedParams)) {
+      appstate::with(applyCardParams);
+      datacache::saveWidgetsNow();  // params persist so home mode fetches after reboot
+      log_i("CardParams write OK: %d entries", g_stagedParams.count);
+    } else {
+      log_w("Bad cardparams payload (%d bytes)", v.length());
     }
   }
 };
@@ -502,6 +525,10 @@ void begin() {
   // WiFi scan results (read). Filled by wifiota after a scan (action 7).
   static WifiScanCB wifiScanCB;
   svc->createCharacteristic(UUID_WIFISCAN, NIMBLE_PROPERTY::READ)->setCallbacks(&wifiScanCB);
+
+  // CardParams (write): home-mode fetch params per card.
+  static CardParamsCB cardParamsCB;
+  svc->createCharacteristic(UUID_CARDPARAMS, kWriteProps)->setCallbacks(&cardParamsCB);
 
   svc->start();
 

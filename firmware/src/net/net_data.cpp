@@ -385,14 +385,115 @@ void fetchHoliday() {
   log_i("netdata: holiday +%lld %d/%d %s", until, bestMon, bestDay, bestName);
 }
 
+// ---- param cards (階段 B.2): the phone pushed a card's fetch params, so the
+// board can pull its data itself in home mode --------------------------------
+
+int splitParams(char* s, char* out[], int max) {  // comma-split in place
+  int n = 0;
+  out[n++] = s;
+  for (char* p = s; *p && n < max; p++)
+    if (*p == ',') { *p = '\0'; out[n++] = p + 1; }
+  return n;
+}
+
+// ISO-ish "yyyy-mm-dd?hh:mm:ss…" → minutes from now (both HK local).
+int isoToMinutes(const char* t, int64_t nowDays, uint32_t nowSec) {
+  if (strlen(t) < 19) return -9999;
+  auto num = [](const char* p, int n) { int v = 0; for (int i = 0; i < n; i++) v = v * 10 + (p[i] - '0'); return v; };
+  int64_t etaTot = daysFromCivil(num(t, 4), num(t + 5, 2), num(t + 8, 2)) * 86400 +
+                   num(t + 11, 2) * 3600 + num(t + 14, 2) * 60 + num(t + 17, 2);
+  return (int)((etaTot - ((int64_t)nowDays * 86400 + nowSec) + 30) / 60);
+}
+uint8_t etaMin(int m) { return m <= 0 ? proto::kEtaArriving : (uint8_t)(m > 250 ? 250 : m); }
+
+uint8_t mtrLineIndex(const char* code) {  // mirror iOS DashProtocol.mtrLineIndex
+  const char* order[] = {"TWL", "KTL", "ISL", "TKL", "TCL", "TML", "EAL", "SIL", "AEL", "DRL"};
+  for (uint8_t i = 0; i < 10; i++) if (!strcmp(code, order[i])) return i;
+  return 0;
+}
+
+// params: "kmb,route,stop,dir,st" | "ctb,route,stop,dir" | "mtr,line,sta,dir"
+void fetchTransit(uint8_t inst, char* params) {
+  char* f[6];
+  int n = splitParams(params, f, 6);
+  if (n < 4) return;
+  char url[160];
+  bool isMtr = !strcmp(f[0], "mtr");
+  if (!strcmp(f[0], "kmb") && n >= 5)
+    snprintf(url, sizeof(url), "https://data.etabus.gov.hk/v1/transport/kmb/eta/%s/%s/%s", f[2], f[1], f[4]);
+  else if (!strcmp(f[0], "ctb"))
+    snprintf(url, sizeof(url), "https://rt.data.gov.hk/v2/transport/citybus/eta/CTB/%s/%s", f[2], f[1]);
+  else if (isMtr)
+    snprintf(url, sizeof(url), "https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php?line=%s&sta=%s", f[1], f[2]);
+  else
+    return;
+
+  JsonDocument doc(&g_jsonAlloc);
+  if (!fetchDoc(url, doc)) return;
+  int64_t nowDays = hkclock::now().days;
+  uint32_t nowSec = hkclock::now().secOfDay;
+  uint8_t mins[3] = {proto::kEtaNA, proto::kEtaNA, proto::kEtaNA};
+  uint8_t flags = 0;
+  int i = 0;
+  if (isMtr) {
+    char key[24];
+    snprintf(key, sizeof(key), "%s-%s", f[1], f[2]);
+    for (JsonObject t : doc["data"][key][f[3]].as<JsonArray>()) {
+      if (i >= 3) break;
+      char iso[24];
+      strncpy(iso, t["time"] | "", 23);
+      iso[23] = '\0';
+      if (strlen(iso) > 10) iso[10] = 'T';
+      mins[i++] = etaMin(isoToMinutes(iso, nowDays, nowSec));
+    }
+    flags = mtrLineIndex(f[1]) << 4;  // line colour for the MTR skin
+  } else {
+    bool sched = false;
+    for (JsonObject row : doc["data"].as<JsonArray>()) {
+      if (strcmp(row["dir"] | "", f[3])) continue;
+      if (i >= 3) break;
+      const char* eta = row["eta"].as<const char*>();
+      if (!eta) { sched = true; continue; }
+      mins[i++] = etaMin(isoToMinutes(eta, nowDays, nowSec));
+    }
+    if (i == 0 && sched) flags |= 0x01;
+  }
+  uint8_t payload[4] = {mins[0], mins[1], mins[2], flags};
+  pushWidget(proto::kCardTransit, inst, payload, 4);
+  log_i("netdata: transit inst%u %u,%u,%u", inst, mins[0], mins[1], mins[2]);
+}
+
+// Snapshot the (type,inst,params) of every card that carries fetch params.
+struct PCard { uint8_t type, inst; char params[proto::kCardParamMax + 1]; };
+PCard g_pc[proto::kMaxWidgetInstances];
+int g_pcN = 0;
+void collectPC(AppState& s) {
+  g_pcN = 0;
+  for (const WidgetEntry& e : s.widgets) {
+    if (e.type != proto::kCardNone && e.params[0]) {
+      g_pc[g_pcN].type = e.type;
+      g_pc[g_pcN].inst = e.inst;
+      strncpy(g_pc[g_pcN].params, e.params, proto::kCardParamMax);
+      g_pc[g_pcN].params[proto::kCardParamMax] = '\0';
+      g_pcN++;
+    }
+  }
+}
+void fetchParamCards() {
+  appstate::with(collectPC);  // copy under lock, then fetch outside it
+  for (int i = 0; i < g_pcN; i++) {
+    if (g_pc[i].type == proto::kCardTransit) fetchTransit(g_pc[i].inst, g_pc[i].params);
+    // tide / hospital / carpark dispatch here later (same pattern).
+  }
+}
+
 void fetchAll() {
   fetchWeather();
   fetchAqhi();
   fetchHsi();
   fetchFuel();
   fetchHoliday();
-  // Param-needed sources (transit/tide/hospital/carpark) need the phone to push
-  // their fetch params to the board first (階段 B.2).
+  fetchParamCards();  // transit (bus/MTR) — needs phone-pushed params
 }
 
 void task(void*) {

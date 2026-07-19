@@ -11,7 +11,7 @@
 
 /* [檢視] */
 part  = "front";  // 部件 [front, back, both, assembled, demo]
-style = "open";   // 款式 [open:開放夾板, box:封閉盒]
+style = "open";   // 款式 [open:開放夾板, box:封閉盒, shell3:三邊薄殼]
 
 /* [板 (實測/官方)] */
 pcb_w   = 120.0;  // PCB 闊 [40:0.5:200]
@@ -61,6 +61,11 @@ screw_pilot_d = 2.5; // 前柱導孔 [2:0.1:3.5]
 screw_head_d  = 6.0; // 沉頭孔 [4:0.1:8]
 screw_head_h  = 2.4; // [1.5:0.1:4]
 
+/* [shell3 三邊薄殼] */
+wall_t   = 1.5;   // 殼壁厚 [0.8:0.1:3]
+sd_gap_a = 36;    // SD 缺口 由右起 [0:1:110]
+sd_gap_b = 53;    // SD 缺口 至 [0:1:110]
+
 /* [box 款側壁開口] */
 open_usb   = true; // USB 開口 (box 款)
 usb_edge   = 0;    // USB 邊 [0:+X, 1:-X, 2:+Y, 3:-Y]
@@ -83,6 +88,7 @@ z_glass=recess; z_pcb_front=recess+module_h; z_pcb_back=z_pcb_front+pcb_t;
 z_walltop=z_pcb_back+back_cav; front_h=z_walltop; total_h=front_h+back_t;
 cin=max(0.1, corner_r-wall);
 is_box = (style=="box");
+is_shell3 = (style=="shell3");
 hole_pts=[ for(sx=[-1,1],sy=[-1,1]) [sx*hole_dx/2, sy*hole_dy/2] ];
 
 module rrect2(x0,x1,y0,y1,r){ hull(){
@@ -95,6 +101,17 @@ module edge_cut(edge,pos,z,ow,oh){ d=wall*2+6;
   if(edge==1) translate([-ox_l,pos, z]) cube([d,ow,oh],center=true);
   if(edge==2) translate([pos, oy_t, z]) cube([ow,d,oh],center=true);
   if(edge==3) translate([pos,-oy_b, z]) cube([ow,d,oh],center=true);
+}
+
+// shell3 三邊薄殼：貼板邊向內 wall_t 厚，Z=0→壁頂。+X(USB)全開、-Y(SD)留缺口。
+module walls3(){
+  difference(){
+    difference(){
+      prism2(-ox_l, ox_r, -oy_b, oy_t, corner_r, 0, z_walltop);                                  // 外
+      prism2(-ox_l+wall_t, ox_r+2, -oy_b+wall_t, oy_t-wall_t, max(0.1,corner_r-wall_t), -1, z_walltop+1); // 內腔 (+X 開)
+    }
+    translate([ox_r-sd_gap_b, -oy_b-1, -1]) cube([sd_gap_b-sd_gap_a, wall_t+2, z_walltop+2]);      // SD 缺口 (由右起 a→b)
+  }
 }
 
 // 前角柱：前板背 → PCB 正面，托住板。M3 由前插穿 (通孔)
@@ -117,6 +134,7 @@ module front_part(){
     if(is_box && open_sd)  edge_cut(sd_edge,  sd_pos,  z_pcb_back+sd_z_bias,  sd_open_w, sd_open_h);
   }
   for(p=hole_pts) front_pad(p[0],p[1]);
+  if(is_shell3) walls3();                                                       // 三邊薄殼
 }
 
 module back_part(){

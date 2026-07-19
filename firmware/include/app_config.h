@@ -29,6 +29,7 @@
 #define UUID_WIFISTATUS "9A3F000F-6D2C-4C8A-9B4E-1F2E3D4C5B6A"
 #define UUID_DISPLAYCFG "9A3F0010-6D2C-4C8A-9B4E-1F2E3D4C5B6A"
 #define UUID_WIFISCAN   "9A3F0011-6D2C-4C8A-9B4E-1F2E3D4C5B6A"
+#define UUID_CARDPARAMS "9A3F0012-6D2C-4C8A-9B4E-1F2E3D4C5B6A"
 
 // App-layer pairing token: scan the on-screen QR (deep link) to enrol the app.
 // Set to 0 to accept data writes without a token (open access).

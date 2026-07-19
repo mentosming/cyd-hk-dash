@@ -325,6 +325,40 @@ inline bool decodeCardLabels(const uint8_t* d, size_t len, CardLabels& out) {
   return true;
 }
 
+// CardParams (char 0012): fetch parameters so a home-mode board can pull a
+// card's data itself. Same wire shape as CardLabels but a bigger string:
+//   type u8, instance u8, len u8, UTF-8 param string (len <= kCardParamMax).
+// Format is a comma-delimited, type-specific string, e.g.
+//   transit "kmb,2A,<stopId>,O,1" / "mtr,TKL,TIK,UP"; tide "<station>".
+constexpr uint8_t kCardParamMax = 48;
+struct CardParam {
+  uint8_t type;
+  uint8_t inst;
+  char params[kCardParamMax + 1];
+};
+struct CardParams {
+  uint8_t count;
+  CardParam entries[kMaxWidgetInstances];
+};
+inline bool decodeCardParams(const uint8_t* d, size_t len, CardParams& out) {
+  if (len < 2 || d[0] != kVerV3) return false;
+  out.count = d[1];
+  if (out.count > kMaxWidgetInstances) return false;
+  size_t off = 2;
+  for (uint8_t i = 0; i < out.count; i++) {
+    if (len < off + 3) return false;
+    CardParam& e = out.entries[i];
+    e.type = d[off];
+    e.inst = d[off + 1];
+    uint8_t nl = d[off + 2];
+    if (e.type == kCardNone || nl > kCardParamMax || len < off + 3 + nl) return false;
+    memcpy(e.params, d + off + 3, nl);
+    e.params[nl] = '\0';
+    off += 3 + nl;
+  }
+  return true;
+}
+
 // Per-type TLV payload sentinels (see docs/ble-protocol.md §WidgetData)
 constexpr uint8_t kEtaNA = 0xFF;        // transit: no ETA
 constexpr uint8_t kEtaArriving = 0xFE;  // transit: 即到

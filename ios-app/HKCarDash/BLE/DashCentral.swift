@@ -44,6 +44,7 @@ final class DashCentral: NSObject {
     private var chrWifiStatus: CBCharacteristic?
     private var chrDisplayConfig: CBCharacteristic?
     private var chrWifiScan: CBCharacteristic?
+    private var chrCardParams: CBCharacteristic?
     private var wifiScanCompletion: ((Data?) -> Void)?
     private var lastStatus: DashProtocol.DeviceStatus?
 
@@ -103,6 +104,7 @@ final class DashCentral: NSObject {
         case DashProtocol.UUIDs.widgetData: return chrWidgetData
         case DashProtocol.UUIDs.cardLabels: return chrCardLabels
         case DashProtocol.UUIDs.wifiConfig: return chrWifiConfig
+        case DashProtocol.UUIDs.cardParams: return chrCardParams
         case DashProtocol.UUIDs.displayConfig: return chrDisplayConfig
         default: return nil
         }
@@ -266,6 +268,7 @@ extension DashCentral: CBPeripheralDelegate {
             case DashProtocol.UUIDs.wifiConfig: chrWifiConfig = chr
             case DashProtocol.UUIDs.displayConfig: chrDisplayConfig = chr
             case DashProtocol.UUIDs.wifiScan: chrWifiScan = chr
+            case DashProtocol.UUIDs.cardParams: chrCardParams = chr
             case DashProtocol.UUIDs.wifiStatus:
                 chrWifiStatus = chr
                 p.setNotifyValue(true, for: chr)

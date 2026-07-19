@@ -13,6 +13,7 @@ struct WidgetEntry {
   uint8_t len = 0;                              // payload bytes (0 = no data yet)
   uint8_t payload[proto::kWidgetPayloadMax] = {};
   char label[proto::kCardLabelMax + 1] = {};    // NUL-terminated UTF-8 ("" = none)
+  char params[proto::kCardParamMax + 1] = {};   // home-mode fetch params ("" = none)
   uint32_t receivedMs = 0;                      // data arrival, millis(); 0 = never
 };
 
@@ -24,12 +25,18 @@ class WidgetStore {
                   uint32_t nowMs);
   // Store/replace a display label for a card. Same capacity rule.
   bool upsertLabel(uint8_t type, uint8_t inst, const char* label);
+  // Store/replace home-mode fetch params for a card. Same capacity rule.
+  bool upsertParams(uint8_t type, uint8_t inst, const char* params);
   // nullptr when no entry exists for the key.
   const WidgetEntry* find(uint8_t type, uint8_t inst) const;
   // After restoring from NVS: receivedMs values are from a previous power
   // cycle — rebase every entry that has data onto the current clock.
   void markLoaded(uint32_t nowMs);
   void clear();
+
+  // Iterate all slots (home mode scans these for cards with fetch params).
+  const WidgetEntry* begin() const { return entries_; }
+  const WidgetEntry* end() const { return entries_ + proto::kMaxWidgetInstances; }
 
  private:
   WidgetEntry entries_[proto::kMaxWidgetInstances];

@@ -270,6 +270,10 @@ final class DashCoordinator: NSObject, ObservableObject {
         for chunk in DashProtocol.encodeCardLabels(layout.labelEntries()) {
             central.write(chunk, to: DashProtocol.UUIDs.cardLabels)
         }
+        // Fetch params so a 家用 board can pull its data itself over WiFi.
+        for chunk in DashProtocol.encodeCardParams(layout.paramEntries()) {
+            central.write(chunk, to: DashProtocol.UUIDs.cardParams)
+        }
         log("已推送版面（\(layout.pages.count) 頁）")
         widgetPusher.pushDue(layout: layout, force: force)
     }

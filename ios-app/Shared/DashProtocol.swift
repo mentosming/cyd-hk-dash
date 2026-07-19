@@ -31,7 +31,10 @@ enum DashProtocol {
         static let wifiStatus = "9A3F000F-6D2C-4C8A-9B4E-1F2E3D4C5B6A"
         static let displayConfig = "9A3F0010-6D2C-4C8A-9B4E-1F2E3D4C5B6A"
         static let wifiScan = "9A3F0011-6D2C-4C8A-9B4E-1F2E3D4C5B6A"
+        static let cardParams = "9A3F0012-6D2C-4C8A-9B4E-1F2E3D4C5B6A"
     }
+
+    static let cardParamMaxBytes = 48
 
     /// Screen orientation the board can be rotated to (mirrors firmware
     /// ui::Orientation). rawValue is the wire byte.
@@ -287,6 +290,29 @@ enum DashProtocol {
             if current.count + 3 + name.count > maxWritePayload { flush() }
             current.append(contentsOf: [l.type, l.inst, UInt8(name.count)])
             current.append(name)
+            count += 1
+        }
+        flush()
+        return writes
+    }
+
+    /// Same wire shape as CardLabels, for home-mode fetch params (ASCII, ≤48 B).
+    static func encodeCardParams(_ items: [(type: UInt8, inst: UInt8, params: String)]) -> [Data] {
+        var writes: [Data] = []
+        var current = Data([protocolVersion, 0])
+        var count = 0
+        func flush() {
+            guard count > 0 else { return }
+            current[1] = UInt8(count)
+            writes.append(current)
+            current = Data([protocolVersion, 0])
+            count = 0
+        }
+        for it in items {
+            let p = Data(it.params.utf8.prefix(cardParamMaxBytes))
+            if current.count + 3 + p.count > maxWritePayload { flush() }
+            current.append(contentsOf: [it.type, it.inst, UInt8(p.count)])
+            current.append(p)
             count += 1
         }
         flush()

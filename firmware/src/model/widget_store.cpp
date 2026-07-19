@@ -35,6 +35,17 @@ bool WidgetStore::upsertLabel(uint8_t type, uint8_t inst, const char* label) {
   return true;
 }
 
+bool WidgetStore::upsertParams(uint8_t type, uint8_t inst, const char* params) {
+  if (type == proto::kCardNone) return false;
+  WidgetEntry* e = slotFor(type, inst);
+  if (!e) return false;
+  e->type = type;
+  e->inst = inst;
+  strncpy(e->params, params, proto::kCardParamMax);
+  e->params[proto::kCardParamMax] = '\0';
+  return true;
+}
+
 const WidgetEntry* WidgetStore::find(uint8_t type, uint8_t inst) const {
   for (const auto& e : entries_) {
     if (e.type == type && e.inst == inst) return &e;

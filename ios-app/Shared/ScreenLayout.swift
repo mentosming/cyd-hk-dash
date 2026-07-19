@@ -246,4 +246,44 @@ struct ScreenLayout: Codable, Equatable {
         }
         return out
     }
+
+    /// A card's params as a comma string the board can fetch from, or "" if the
+    /// board can't fetch this kind autonomously yet.
+    static func fetchParamString(kind: CardKind, params: [String: String]) -> String {
+        switch kind {
+        case .transit, .transitBoard, .mtrBoard:
+            switch params["op"] {
+            case "kmb":
+                return "kmb,\(params["route"] ?? ""),\(params["stop"] ?? ""),"
+                     + "\(params["dir"] ?? "O"),\(params["serviceType"] ?? "1")"
+            case "ctb":
+                return "ctb,\(params["route"] ?? ""),\(params["stop"] ?? ""),\(params["dir"] ?? "O")"
+            case "mtr":
+                return "mtr,\(params["line"] ?? ""),\(params["sta"] ?? ""),\(params["dir"] ?? "UP")"
+            default: return ""
+            }
+        default: return ""  // tide/hospital/carpark added later
+        }
+    }
+
+    /// Fetch params per card, for the board's home-mode autonomous fetch.
+    /// Boards expand to their 4 lines on transit instances base..base+3.
+    func paramEntries() -> [(type: UInt8, inst: UInt8, params: String)] {
+        let boardInst = boardInstanceMap()
+        var out: [(type: UInt8, inst: UInt8, params: String)] = []
+        for c in allCards {
+            if c.kind == .transitBoard || c.kind == .mtrBoard {
+                if c.params["stopMode"] == "1" { continue }  // stop mode: board can't fetch yet
+                let base = Int(boardInst[c.id] ?? 0) * 4
+                for (i, line) in c.transitBoardLines.enumerated() {
+                    let s = ScreenLayout.fetchParamString(kind: c.kind, params: line.params)
+                    if !s.isEmpty { out.append((DashProtocol.CardWire.transit, UInt8(base + i), s)) }
+                }
+            } else {
+                let s = ScreenLayout.fetchParamString(kind: c.kind, params: c.params)
+                if !s.isEmpty { out.append((c.kind.wireType, c.instance, s)) }
+            }
+        }
+        return out
+    }
 }
