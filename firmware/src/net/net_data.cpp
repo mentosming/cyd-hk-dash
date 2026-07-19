@@ -1,0 +1,356 @@
+#include "net_data.h"
+
+// Whole module is S3/PSRAM-only: TLS + NimBLE together need the extra RAM.
+#if defined(BOARD_HAS_PSRAM)
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+
+#include <esp_heap_caps.h>
+
+#include "../ble/protocol.h"
+#include "../model/app_state.h"
+#include "../model/hk_clock.h"
+
+namespace netdata {
+namespace {
+
+// Parse JSON out of PSRAM so it never competes with WiFi/TLS/BLE for the scarce
+// internal heap.
+struct PsramAllocator : ArduinoJson::Allocator {
+  void* allocate(size_t n) override { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
+  void deallocate(void* p) override { heap_caps_free(p); }
+  void* reallocate(void* p, size_t n) override {
+    return heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM);
+  }
+};
+PsramAllocator g_jsonAlloc;
+
+bool g_home = false;
+TaskHandle_t g_task = nullptr;
+
+// HKO open data: current weather (rhrread) + warnings (warnsum) + 9-day
+// forecast (fnd, for today's max/min).
+constexpr char kRhrreadUrl[] =
+    "https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=rhrread&lang=en";
+constexpr char kWarnsumUrl[] =
+    "https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=warnsum&lang=en";
+constexpr char kFndUrl[] =
+    "https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=fnd&lang=en";
+constexpr char kAqhiUrl[] = "https://dashboard.data.gov.hk/api/aqhi-individual?format=json";
+constexpr char kHsiUrl[] =
+    "https://query1.finance.yahoo.com/v8/finance/chart/%5EHSI?interval=1d&range=2d";
+constexpr uint32_t kFetchPeriodMs = 10 * 60 * 1000;  // 10 min
+constexpr uint32_t kJoinTimeoutMs = 15000;
+
+Preferences& modePrefs() {
+  static Preferences p;
+  return p;
+}
+
+bool loadHome() {
+  Preferences p;
+  p.begin("netd", true);
+  bool e = p.getBool("home", false);
+  p.end();
+  return e;
+}
+void saveHome(bool e) {
+  Preferences p;
+  p.begin("netd", false);
+  p.putBool("home", e);
+  p.end();
+}
+
+bool wifiCreds(String& ssid, String& pass) {
+  Preferences p;
+  p.begin("wifi", true);
+  ssid = p.getString("ssid", "");
+  pass = p.getString("pass", "");
+  p.end();
+  return ssid.length() > 0;
+}
+
+// ---- write a fetched record into the shared WidgetStore (mirrors the BLE
+// WidgetData path) so the display renders it identically ------------------
+uint8_t g_stType, g_stInst, g_stLen;
+uint8_t g_stPayload[proto::kWidgetPayloadMax];
+void applyStaged(AppState& s) {
+  s.widgets.upsertData(g_stType, g_stInst, g_stPayload, g_stLen, millis());
+  s.widgetsDirty = true;
+}
+void pushWidget(uint8_t type, uint8_t inst, const uint8_t* p, uint8_t len) {
+  if (len > sizeof(g_stPayload)) return;
+  g_stType = type;
+  g_stInst = inst;
+  g_stLen = len;
+  memcpy(g_stPayload, p, len);
+  appstate::with(applyStaged);
+}
+
+// GET `url` over HTTPS and parse the JSON body into `doc`.
+// NOTE: HK gov open-data (data.weather.gov.hk etc.) is served with a Hongkong
+// Post e-Cert CA that is NOT in the standard Mozilla bundle the Arduino core
+// embeds — so setCACertBundle() would reject it and no data would ever load.
+// The data is public + read-only (no credentials, no privacy), so we skip cert
+// validation here rather than pin each gov CA (which also rotates).
+bool fetchDoc(const char* url, JsonDocument& doc) {
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(12);
+  HTTPClient http;
+  if (!http.begin(client, url)) return false;
+  http.setConnectTimeout(12000);
+  int code = http.GET();
+  if (code != HTTP_CODE_OK) {
+    log_w("netdata: HTTP %d for %s", code, url);
+    http.end();
+    return false;
+  }
+
+  // Read the body into PSRAM (never the scarce internal heap) when the server
+  // gives a Content-Length; the stream is then the raw body (no chunk markers).
+  int len = http.getSize();
+  DeserializationError err = DeserializationError::EmptyInput;
+  if (len > 0) {
+    char* buf = (char*)heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM);
+    if (buf) {
+      WiFiClient* s = http.getStreamPtr();
+      int got = 0;
+      while (got < len && http.connected()) {
+        int n = s->readBytes(buf + got, len - got);
+        if (n <= 0) break;
+        got += n;
+      }
+      buf[got] = '\0';
+      err = deserializeJson(doc, buf, got);
+      heap_caps_free(buf);
+    }
+  } else {
+    // Chunked / unknown length: getString() de-chunks (small internal spike).
+    err = deserializeJson(doc, http.getString());
+  }
+  http.end();
+  if (err) log_w("netdata: JSON %s", err.c_str());
+  return !err;
+}
+
+// HKO warnsum → the 16-bit warn_mask (mirror of iOS WeatherService bit map).
+uint16_t parseWarnings(JsonDocument& doc) {
+  uint16_t m = 0;
+  for (JsonPair kv : doc.as<JsonObject>()) {
+    const char* type = kv.key().c_str();
+    const char* code = kv.value()["code"] | "";
+    if (!strcmp(type, "WTCSGNL")) {
+      if (!strncmp(code, "TC10", 4)) m |= 1 << 4;
+      else if (!strncmp(code, "TC9", 3)) m |= 1 << 3;
+      else if (!strncmp(code, "TC8", 3)) m |= 1 << 2;
+      else if (!strncmp(code, "TC3", 3)) m |= 1 << 1;
+      else if (!strncmp(code, "TC1", 3)) m |= 1 << 0;
+    } else if (!strcmp(type, "WRAIN")) {
+      if (!strcmp(code, "WRAINB")) m |= 1 << 7;
+      else if (!strcmp(code, "WRAINR")) m |= 1 << 6;
+      else if (!strcmp(code, "WRAINA")) m |= 1 << 5;
+    } else if (!strcmp(type, "WTS")) m |= 1 << 8;
+    else if (!strcmp(type, "WMSGNL")) m |= 1 << 9;
+    else if (!strcmp(type, "WCOLD")) m |= 1 << 10;
+    else if (!strcmp(type, "WHOT")) m |= 1 << 11;
+    else if (!strcmp(type, "WFROST")) m |= 1 << 12;
+    else if (!strcmp(type, "WFIRE")) m |= 1 << 13;
+    else if (!strcmp(type, "WL") || !strcmp(type, "WFNTSA")) m |= 1 << 14;
+    else if (!strcmp(type, "WTMW")) m |= 1 << 15;
+  }
+  return m;
+}
+
+// ---- weather ------------------------------------------------------------
+// rhrread (temp/rh/uv/icon) + warnsum (warn_mask) + fnd (today's max/min) →
+// the 8-byte Weather payload (docs/ble-protocol.md).
+void fetchWeather() {
+  JsonDocument doc(&g_jsonAlloc);
+  if (!fetchDoc(kRhrreadUrl, doc)) return;
+
+  int temp = 0;
+  bool haveTemp = false;
+  for (JsonObject d : doc["temperature"]["data"].as<JsonArray>()) {
+    if (!haveTemp) { temp = d["value"] | 0; haveTemp = true; }
+    if (strstr(d["place"] | "", "Hong Kong Observatory")) { temp = d["value"] | temp; break; }
+  }
+  int rh = doc["humidity"]["data"][0]["value"] | 0;
+  float uv = doc["uvindex"]["data"][0]["value"] | 0.0f;
+  int icon = doc["icon"][0] | 0;
+
+  // Warnings (best-effort — leave 0 if the call fails).
+  uint16_t warn = 0;
+  {
+    JsonDocument wd(&g_jsonAlloc);
+    if (fetchDoc(kWarnsumUrl, wd)) warn = parseWarnings(wd);
+  }
+
+  // Today's forecast max/min (fnd weatherForecast[0]); fall back to current temp.
+  int tmax = temp, tmin = temp;
+  {
+    JsonDocument fd(&g_jsonAlloc);
+    if (fetchDoc(kFndUrl, fd)) {
+      JsonObject today = fd["weatherForecast"][0];
+      tmax = today["forecastMaxtemp"]["value"] | temp;
+      tmin = today["forecastMintemp"]["value"] | temp;
+    }
+  }
+
+  uint8_t payload[8];
+  payload[0] = (int8_t)temp;
+  payload[1] = (uint8_t)rh;
+  payload[2] = (uint8_t)icon;
+  payload[3] = (uint8_t)(warn & 0xFF);
+  payload[4] = (uint8_t)(warn >> 8);
+  payload[5] = uv > 0 ? (uint8_t)(uv * 10.0f) : 0xFF;
+  payload[6] = (int8_t)tmax;
+  payload[7] = (int8_t)tmin;
+  pushWidget(proto::kCardWeather, 0, payload, sizeof(payload));
+  log_i("netdata: weather %d°C rh%d%% max%d min%d warn0x%x heap %u", temp, rh, tmax, tmin,
+        warn, (unsigned)ESP.getFreeHeap());
+}
+
+// ---- AQHI (空氣質素) — general + roadside band + risk (4B) ----------------
+bool isRoadside(const char* s) {  // exact roadside stations (Central/Western is general)
+  return !strcmp(s, "Central") || !strcmp(s, "Causeway Bay") || !strcmp(s, "Mong Kok") ||
+         !strcmp(s, "中環") || !strcmp(s, "銅鑼灣") || !strcmp(s, "旺角");
+}
+void fetchAqhi() {
+  JsonDocument doc(&g_jsonAlloc);
+  if (!fetchDoc(kAqhiUrl, doc)) return;
+  uint8_t general = 0, roadside = 0, worstRisk = 0;
+  for (JsonObject row : doc.as<JsonArray>()) {
+    const char* station = row["station"] | "";
+    uint8_t band;
+    if (const char* raw = row["aqhi"].as<const char*>())  // "10+" → 11
+      band = strchr(raw, '+') ? 11 : (uint8_t)atoi(raw);
+    else
+      band = (uint8_t)(row["aqhi"] | 0);
+    if (band == 0) continue;
+    if (isRoadside(station)) { if (band > roadside) roadside = band; }
+    else if (band > general) general = band;
+    const char* r = row["health_risk"] | "";
+    uint8_t risk = strstr(r, "Serious") ? 5 : strstr(r, "Very") ? 4 : strstr(r, "High") ? 3
+                 : strstr(r, "Moderate") ? 2 : strstr(r, "Low") ? 1 : 0;
+    if (risk > worstRisk) worstRisk = risk;
+  }
+  if (general == 0 && roadside == 0) return;
+  uint8_t payload[4] = {general, roadside, worstRisk, 0};
+  pushWidget(proto::kCardAQHI, 0, payload, sizeof(payload));
+  log_i("netdata: aqhi g%u r%u risk%u", general, roadside, worstRisk);
+}
+
+// ---- 恒指 (Yahoo chart) — level×100 + change bp (7B) ----------------------
+bool marketOpen() {
+  if (hkclock::syncState() == hkclock::Sync::NEVER) return false;
+  hkclock::Local t = hkclock::now();
+  if (t.dow == 0 || t.dow == 6) return false;  // weekend
+  uint32_t s = t.secOfDay;
+  return s >= 9 * 3600 + 1800 && s <= 16 * 3600;  // ~09:30–16:00
+}
+void fetchHsi() {
+  JsonDocument doc(&g_jsonAlloc);
+  if (!fetchDoc(kHsiUrl, doc)) return;
+  JsonObject meta = doc["chart"]["result"][0]["meta"];
+  double price = meta["regularMarketPrice"] | 0.0;
+  if (price <= 0) return;
+  double prev = meta["chartPreviousClose"] | (meta["previousClose"] | 0.0);
+  uint32_t level = (uint32_t)(price * 100.0 + 0.5);
+  int16_t change = prev > 0 ? (int16_t)((price / prev - 1.0) * 10000.0) : 0;
+  uint8_t payload[7];
+  payload[0] = level & 0xFF; payload[1] = (level >> 8) & 0xFF;
+  payload[2] = (level >> 16) & 0xFF; payload[3] = (level >> 24) & 0xFF;
+  payload[4] = (uint16_t)change & 0xFF; payload[5] = ((uint16_t)change >> 8) & 0xFF;
+  payload[6] = marketOpen() ? 0x01 : 0;
+  pushWidget(proto::kCardHSI, 0, payload, sizeof(payload));
+  log_i("netdata: hsi %u chg%d", level, change);
+}
+
+void fetchAll() {
+  fetchWeather();
+  fetchAqhi();
+  fetchHsi();
+  // Param-needed sources (transit/tide/hospital/carpark) need the phone to push
+  // their fetch params to the board first (階段 B.2).
+}
+
+void task(void*) {
+  String ssid, pass;
+  if (!wifiCreds(ssid, pass)) {
+    log_w("netdata: no WiFi creds, home mode idle");
+    g_task = nullptr;
+    vTaskDelete(nullptr);
+    return;
+  }
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(ssid.c_str(), pass.c_str());
+
+  for (;;) {
+    if (WiFi.status() != WL_CONNECTED) {
+      uint32_t start = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - start < kJoinTimeoutMs) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+      }
+    }
+    if (WiFi.status() == WL_CONNECTED) {
+      fetchAll();
+    } else {
+      log_w("netdata: WiFi not connected, retrying");
+    }
+    vTaskDelay(pdMS_TO_TICKS(kFetchPeriodMs));
+  }
+}
+
+}  // namespace
+
+void begin() {
+  g_home = loadHome();
+  if (!g_home) return;
+  String s, p;
+  if (!wifiCreds(s, p)) {
+    log_i("netdata: home mode on but no WiFi creds yet");
+    return;
+  }
+  if (g_task) return;
+  // 16 KB stack: mbedTLS handshake is stack-hungry (+ HTTPClient + JSON parse).
+  xTaskCreatePinnedToCore(task, "netdata", 16384, nullptr, 1, &g_task, 1);
+  log_i("netdata: home mode started");
+}
+
+void setHomeMode(bool on) {
+  saveHome(on);
+  g_home = on;
+  if (on) {
+    begin();  // start now if creds exist
+  } else if (g_task) {
+    vTaskDelete(g_task);
+    g_task = nullptr;
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    log_i("netdata: home mode stopped");
+  }
+}
+
+bool homeMode() { return g_home; }
+
+bool wifiConnected() { return g_home && WiFi.status() == WL_CONNECTED; }
+
+}  // namespace netdata
+
+#else  // !BOARD_HAS_PSRAM — CYD stays phone-only
+
+namespace netdata {
+void begin() {}
+void setHomeMode(bool) {}
+bool homeMode() { return false; }
+bool wifiConnected() { return false; }
+}  // namespace netdata
+
+#endif

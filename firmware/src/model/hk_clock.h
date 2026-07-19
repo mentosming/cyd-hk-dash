@@ -21,6 +21,9 @@ struct Local {
 void begin();  // load NVS
 // phFlags bits 0-3: today / +1 / +2 / +3 days use the Sun/PH schedule
 void onTimeSync(uint32_t epochUtc, int16_t tzMin, uint8_t phFlags);
+// NTP re-anchor (WiFi/SNTP, no phone): keeps the phone-provided PH flags —
+// NTP knows the time but not HK public holidays.
+void onNtpSync(uint32_t epochUtc);
 Sync syncState();
 Local now();
 // Current UTC epoch, 0 if never synced. Used for data-age display.

@@ -5,22 +5,39 @@
 #include <Preferences.h>
 #include <esp_random.h>
 
+// NimBLE GATT service (0x1801) — its header isn't on the include path, but
+// the symbol is compiled into NimBLE-Arduino.
+extern "C" void ble_svc_gatt_changed(uint16_t start_handle, uint16_t end_handle);
+
 #include "../../include/app_config.h"
 #include "../model/app_state.h"
 #include "../model/auth_token.h"
 #include "../model/data_cache.h"
 #include "../model/hk_clock.h"
+#include "../net/wifi_ota.h"
+#include "../ui/ui.h"
 #include "protocol.h"
 
 namespace ble {
 namespace {
 
+// Bump whenever the GATT characteristic table changes (add/move/remove) so the
+// board fires a Service Changed indication and bonded clients (iOS) drop their
+// stale attribute-handle cache and re-discover. Independent of PROTOCOL_VERSION
+// — adding a characteristic without a protocol bump still needs a re-discover.
+constexpr uint8_t GATT_LAYOUT_VERSION = 3;  // v3: + WifiScan (0011) at end
+
 NimBLEServer* g_server = nullptr;
 NimBLECharacteristic* g_chrCommand = nullptr;
 NimBLECharacteristic* g_chrStatus = nullptr;
+NimBLECharacteristic* g_chrWifiStatus = nullptr;
 volatile bool g_connected = false;
 volatile bool g_subscribed = false;
 volatile bool g_authorized = false;
+// True for the whole boot after a GATT-layout change: a reconnecting bonded
+// client still holds a stale handle cache, so we fire Service Changed on connect
+// (boot-time firing reaches nobody — no client is connected yet).
+bool g_gattLayoutChanged = false;
 volatile uint16_t g_connHandle = 0;
 volatile bool g_kickedThisConn = false;
 volatile uint32_t g_subscribedAtMs = 0;
@@ -36,6 +53,9 @@ proto::Journey g_stagedJourney;
 proto::Meters g_stagedMeters;
 proto::SlotNames g_stagedSlotNames;
 proto::FuelPrices g_stagedFuel;
+proto::ScreenConfig g_stagedScreenCfg;
+proto::WidgetBatch g_stagedBatch;
+proto::CardLabels g_stagedLabels;
 
 void applyJourney(AppState& s) {
   // Remember the previous capture's minutes per slot for the trend arrows
@@ -71,6 +91,33 @@ void applySlotNames(AppState& s) {
   s.slotNamesDirty = true;
 }
 
+void applyScreenCfg(AppState& s) {
+  s.screenCfg = g_stagedScreenCfg;
+  s.screenCfgValid = true;
+  s.screenCfgDirty = true;
+}
+
+void applyWidgetBatch(AppState& s) {
+  uint32_t now = millis();
+  for (uint8_t i = 0; i < g_stagedBatch.count; i++) {
+    const proto::WidgetRecord& r = g_stagedBatch.recs[i];
+    if (!s.widgets.upsertData(r.type, r.inst, r.payload, r.len, now)) {
+      log_w("WidgetStore full — dropped record type=0x%02X inst=%u", r.type, r.inst);
+    }
+  }
+  s.widgetsDirty = true;
+}
+
+void applyCardLabels(AppState& s) {
+  for (uint8_t i = 0; i < g_stagedLabels.count; i++) {
+    const proto::CardLabel& e = g_stagedLabels.entries[i];
+    if (!s.widgets.upsertLabel(e.type, e.inst, e.label)) {
+      log_w("WidgetStore full — dropped label type=0x%02X inst=%u", e.type, e.inst);
+    }
+  }
+  s.widgetsDirty = true;
+}
+
 void applyLink(AppState& s) {
   s.connected = g_connected;
   s.subscribed = g_subscribed;
@@ -89,6 +136,9 @@ class ServerCB : public NimBLEServerCallbacks {
     g_authorized = false;
     g_needPairSent = false;
     appstate::with(applyLink);
+    // If the GATT table changed this boot, a bonded client reconnects with a
+    // stale handle cache → tell it to re-discover before it reads anything.
+    if (g_gattLayoutChanged) ble_svc_gatt_changed(0x0001, 0xFFFF);
     log_i("BLE connected");
   }
   void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int reason) override {
@@ -202,6 +252,101 @@ class FuelPricesCB : public NimBLECharacteristicCallbacks {
   }
 };
 
+class ScreenConfigCB : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* chr, NimBLEConnInfo&) override {
+    if (!writeAllowed()) return;
+    NimBLEAttValue v = chr->getValue();
+    if (proto::decodeScreenConfig(v.data(), v.length(), g_stagedScreenCfg)) {
+      appstate::with(applyScreenCfg);
+      datacache::saveScreenCfgNow();
+      // Refresh the READ value so the app can recover the structure later.
+      uint8_t buf[2 + 7 * proto::kMaxPages];
+      chr->setValue(buf, proto::encodeScreenConfig(buf, g_stagedScreenCfg));
+      log_i("ScreenConfig write OK: %d pages", g_stagedScreenCfg.count);
+    } else {
+      log_w("Bad screenconfig payload (%d bytes)", v.length());
+    }
+  }
+};
+
+class WidgetDataCB : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* chr, NimBLEConnInfo&) override {
+    if (!writeAllowed()) return;
+    NimBLEAttValue v = chr->getValue();
+    if (proto::decodeWidgetBatch(v.data(), v.length(), g_stagedBatch)) {
+      appstate::with(applyWidgetBatch);
+      log_i("WidgetData write OK: %d records", g_stagedBatch.count);
+    } else {
+      log_w("Bad widgetdata payload (%d bytes)", v.length());
+    }
+  }
+};
+
+class CardLabelsCB : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* chr, NimBLEConnInfo&) override {
+    if (!writeAllowed()) return;
+    NimBLEAttValue v = chr->getValue();
+    if (proto::decodeCardLabels(v.data(), v.length(), g_stagedLabels)) {
+      appstate::with(applyCardLabels);
+      datacache::saveWidgetsNow();
+      log_i("CardLabels write OK: %d labels", g_stagedLabels.count);
+    } else {
+      log_w("Bad cardlabels payload (%d bytes)", v.length());
+    }
+  }
+};
+
+class WifiConfigCB : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* chr, NimBLEConnInfo&) override {
+    if (!writeAllowed()) return;
+    NimBLEAttValue v = chr->getValue();
+    if (wifiota::handleConfig(v.data(), v.length())) {
+      log_i("WifiConfig write OK (action %u)", v.length() > 1 ? v.data()[1] : 0);
+    } else {
+      log_w("Bad wificonfig payload (%d bytes)", v.length());
+    }
+  }
+};
+
+// DisplayConfig (char 0010): [ver=3, orientation]. The UI task picks up the
+// staged value via the orientationDirty flag and rotates/rebuilds there.
+uint8_t g_stagedOrient = 0;
+void applyOrient(AppState& s) {
+  s.orientationReq = g_stagedOrient;
+  s.orientationDirty = true;
+}
+class DisplayConfigCB : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* chr, NimBLEConnInfo&) override {
+    if (!writeAllowed()) return;
+    NimBLEAttValue v = chr->getValue();
+    if (v.length() >= 2 && v.data()[0] == proto::kVerV3 && v.data()[1] <= 3) {
+      g_stagedOrient = v.data()[1];
+      appstate::with(applyOrient);
+      uint8_t echo[2] = {proto::kVerV3, g_stagedOrient};
+      chr->setValue(echo, 2);
+      log_i("DisplayConfig orient=%u", g_stagedOrient);
+    } else {
+      log_w("Bad displaycfg payload (%d bytes)", v.length());
+    }
+  }
+};
+
+class WifiScanCB : public NimBLECharacteristicCallbacks {
+  void onRead(NimBLECharacteristic* chr, NimBLEConnInfo&) override {
+    uint8_t buf[180];
+    size_t n = wifiota::fillScan(buf, sizeof(buf));
+    chr->setValue(buf, n);
+  }
+};
+
+class WifiStatusCB : public NimBLECharacteristicCallbacks {
+  void onRead(NimBLECharacteristic* chr, NimBLEConnInfo&) override {
+    uint8_t buf[12];
+    wifiota::fillStatus(buf);
+    chr->setValue(buf, sizeof(buf));
+  }
+};
+
 class CommandCB : public NimBLECharacteristicCallbacks {
   void onSubscribe(NimBLECharacteristic*, NimBLEConnInfo&, uint16_t subValue) override {
     g_subscribed = subValue != 0;
@@ -302,6 +447,38 @@ void begin() {
   static AuthCB authCB;
   svc->createCharacteristic(UUID_AUTH, kWriteProps)->setCallbacks(&authCB);
 
+  // Protocol v3: phone-authored layout + generic widget data
+  static ScreenConfigCB screenCfgCB;
+  NimBLECharacteristic* scChr =
+      svc->createCharacteristic(UUID_SCREENCFG, kWriteProps | NIMBLE_PROPERTY::READ);
+  scChr->setCallbacks(&screenCfgCB);
+  {
+    // Prime the READ value from the NVS-restored layout so a re-installed app
+    // can recover the structure before any write this power cycle.
+    // (datacache::begin() runs before ble::begin(); ui::init() has already
+    // consumed the boot dirty flags, so this snapshot is side-effect free.)
+    AppState s = appstate::snapshot();
+    if (s.screenCfgValid) {
+      uint8_t buf[2 + 7 * proto::kMaxPages];
+      scChr->setValue(buf, proto::encodeScreenConfig(buf, s.screenCfg));
+    }
+  }
+
+  static WidgetDataCB widgetDataCB;
+  svc->createCharacteristic(UUID_WIDGETDATA, kWriteProps | NIMBLE_PROPERTY::READ)
+      ->setCallbacks(&widgetDataCB);
+
+  static CardLabelsCB cardLabelsCB;
+  svc->createCharacteristic(UUID_CARDLABELS, kWriteProps)->setCallbacks(&cardLabelsCB);
+
+  // Protocol v3 (M3): WiFi provisioning + OTA status
+  static WifiConfigCB wifiConfigCB;
+  svc->createCharacteristic(UUID_WIFICONFIG, kWriteProps)->setCallbacks(&wifiConfigCB);
+  static WifiStatusCB wifiStatusCB;
+  g_chrWifiStatus = svc->createCharacteristic(
+      UUID_WIFISTATUS, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+  g_chrWifiStatus->setCallbacks(&wifiStatusCB);
+
   static CommandCB commandCB;
   g_chrCommand = svc->createCharacteristic(UUID_COMMAND,
                                            NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ);
@@ -311,7 +488,39 @@ void begin() {
   g_chrStatus = svc->createCharacteristic(UUID_STATUS, NIMBLE_PROPERTY::READ);
   g_chrStatus->setCallbacks(&statusCB);
 
+  // NEW characteristics go LAST so existing ones keep their ATT handles — a
+  // client with a stale GATT cache still reads Status/ScreenConfig/Auth
+  // correctly; only the genuinely-new characteristic needs re-discovery.
+  // Screen orientation (portrait ⇄ landscape). READ echoes the active value.
+  static DisplayConfigCB displayConfigCB;
+  NimBLECharacteristic* chrDisp =
+      svc->createCharacteristic(UUID_DISPLAYCFG, kWriteProps | NIMBLE_PROPERTY::READ);
+  chrDisp->setCallbacks(&displayConfigCB);
+  uint8_t dispInit[2] = {proto::kVerV3, ui::orientation()};
+  chrDisp->setValue(dispInit, 2);
+
+  // WiFi scan results (read). Filled by wifiota after a scan (action 7).
+  static WifiScanCB wifiScanCB;
+  svc->createCharacteristic(UUID_WIFISCAN, NIMBLE_PROPERTY::READ)->setCallbacks(&wifiScanCB);
+
   svc->start();
+
+  // GATT table changed since the last firmware (we keep a stable BLE address
+  // AND bonds survive flashing, so iOS trusts its attribute-handle cache —
+  // stale handles made it read garbage Status and lose the v3
+  // characteristics entirely). Firing Service Changed (0x2A05) tells bonded
+  // clients to re-discover. Keyed on GATT_LAYOUT_VERSION in NVS (bumped whenever
+  // the characteristic table changes, independent of PROTOCOL_VERSION).
+  {
+    Preferences p;
+    p.begin("ble", false);
+    if (p.getUChar("gattlayout", 0) != GATT_LAYOUT_VERSION) {
+      p.putUChar("gattlayout", GATT_LAYOUT_VERSION);
+      g_gattLayoutChanged = true;  // fire Service Changed on the next connect
+      log_i("GATT table changed — Service Changed will fire on connect");
+    }
+    p.end();
+  }
 
   // Build the advertising data explicitly: the NAME goes in the primary
   // advertising packet (so iOS shows it immediately in a scan) and the 128-bit
@@ -340,6 +549,14 @@ void notifyCommand(uint8_t opcode) {
 }
 
 void tick() {
+  // WifiStatus changed (join progress / OTA armed) — push to the app
+  if (g_chrWifiStatus && wifiota::consumeDirty()) {
+    uint8_t buf[12];
+    wifiota::fillStatus(buf);
+    g_chrWifiStatus->setValue(buf, sizeof(buf));
+    g_chrWifiStatus->notify();
+  }
+
   if (!g_subscribed) return;
 
   // Not authorised yet: nudge the app to pair (once) and let the UI show the QR.
