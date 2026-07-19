@@ -47,6 +47,8 @@ constexpr char kHsiUrl[] =
 constexpr char kFuelUrl[] =
     "https://www.consumer.org.hk/pricewatch/oilwatch/opendata/oilprice.json";
 constexpr char kHolidayUrl[] = "https://www.1823.gov.hk/common/ical/tc.json";
+constexpr char kTideUrlFmt[] = "https://data.weather.gov.hk/weatherAPI/opendata/opendata.php"
+                               "?dataType=HHOT&station=%s&year=%d&month=%d&rformat=json";
 const char* const kFuelBrandsEn[] = {"Sinopec", "PetroChina", "Caltex", "Esso", "Shell"};
 const char* const kFuelTypesEn[] = {"Standard Petrol", "Premium Petrol", "Diesel"};
 constexpr uint32_t kFetchPeriodMs = 10 * 60 * 1000;  // 10 min
@@ -463,6 +465,78 @@ void fetchTransit(uint8_t inst, char* params) {
   log_i("netdata: transit inst%u %u,%u,%u", inst, mins[0], mins[1], mins[2]);
 }
 
+// ---- 潮汐 (HHOT hourly heights → next high/low extrema) --------------------
+void civilFromDays(int64_t z, int& y, int& m, int& d) {  // inverse of daysFromCivil
+  z += 719468;
+  int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+  uint64_t doe = z - era * 146097;
+  uint64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  int64_t yy = (int64_t)yoe + era * 400;
+  uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  uint64_t mp = (5 * doy + 2) / 153;
+  d = (int)(doy - (153 * mp + 2) / 5 + 1);
+  m = (int)(mp < 10 ? mp + 3 : mp - 9);
+  y = (int)(yy + (m <= 2));
+}
+// HHOT {"fields":["MM","DD","01".."24"],"data":[["07","01",h1..h24],..]} →
+// 24 hourly heights (metres) for `day`; returns false if that row is missing.
+bool hourlyHeights(JsonDocument& doc, int day, float* out) {
+  char dd[3];
+  snprintf(dd, sizeof(dd), "%02d", day);
+  for (JsonArray row : doc["data"].as<JsonArray>()) {
+    if (row.size() < 26 || strcmp(row[1].as<const char*>() ? row[1].as<const char*>() : "", dd))
+      continue;
+    for (int i = 0; i < 24; i++) {
+      const char* s = row[i + 2].as<const char*>();
+      out[i] = s ? atof(s) : (float)(row[i + 2] | 0.0f);
+    }
+    return true;
+  }
+  return false;
+}
+void fetchTide(uint8_t inst, const char* station) {
+  if (!station[0] || hkclock::syncState() == hkclock::Sync::NEVER) return;
+  int64_t days = hkclock::now().days;
+  int y, mo, d;
+  civilFromDays(days, y, mo, d);
+  char url[220];
+  snprintf(url, sizeof(url), kTideUrlFmt, station, y, mo);
+  JsonDocument doc(&g_jsonAlloc);
+  if (!fetchDoc(url, doc)) return;
+  float hours[48];
+  if (!hourlyHeights(doc, d, hours)) return;  // today → 0..23
+  int ty, tm, td2;
+  civilFromDays(days + 1, ty, tm, td2);
+  bool haveTom = false;
+  if (tm != mo) {
+    char url2[220];
+    snprintf(url2, sizeof(url2), kTideUrlFmt, station, ty, tm);
+    JsonDocument doc2(&g_jsonAlloc);
+    if (fetchDoc(url2, doc2)) haveTom = hourlyHeights(doc2, td2, hours + 24);
+  } else {
+    haveTom = hourlyHeights(doc, td2, hours + 24);
+  }
+  int total = haveTom ? 48 : 24;
+  uint32_t nowMin = hkclock::now().secOfDay / 60;
+  uint8_t payload[8];
+  int ev = 0;
+  for (int i = 1; i < total - 1 && ev < 2; i++) {
+    bool high = hours[i] >= hours[i - 1] && hours[i] > hours[i + 1];
+    bool low = hours[i] <= hours[i - 1] && hours[i] < hours[i + 1];
+    if (!high && !low) continue;
+    int mod = (i + 1) * 60;  // col "01" = 01:00; ≥1440 = tomorrow
+    if (mod <= (int)nowMin) continue;
+    payload[ev * 4 + 0] = high ? 0 : 1;
+    payload[ev * 4 + 1] = mod & 0xFF;
+    payload[ev * 4 + 2] = (mod >> 8) & 0xFF;
+    payload[ev * 4 + 3] = (uint8_t)(hours[i] * 10.0f + 0.5f);
+    ev++;
+  }
+  if (ev == 0) return;
+  pushWidget(proto::kCardTide, inst, payload, ev * 4);
+  log_i("netdata: tide inst%u %d events", inst, ev);
+}
+
 // Snapshot the (type,inst,params) of every card that carries fetch params.
 struct PCard { uint8_t type, inst; char params[proto::kCardParamMax + 1]; };
 PCard g_pc[proto::kMaxWidgetInstances];
@@ -483,7 +557,8 @@ void fetchParamCards() {
   appstate::with(collectPC);  // copy under lock, then fetch outside it
   for (int i = 0; i < g_pcN; i++) {
     if (g_pc[i].type == proto::kCardTransit) fetchTransit(g_pc[i].inst, g_pc[i].params);
-    // tide / hospital / carpark dispatch here later (same pattern).
+    else if (g_pc[i].type == proto::kCardTide) fetchTide(g_pc[i].inst, g_pc[i].params);
+    // hospital / carpark dispatch here later (same pattern).
   }
 }
 

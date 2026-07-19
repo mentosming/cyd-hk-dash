@@ -262,7 +262,9 @@ struct ScreenLayout: Codable, Equatable {
                 return "mtr,\(params["line"] ?? ""),\(params["sta"] ?? ""),\(params["dir"] ?? "UP")"
             default: return ""
             }
-        default: return ""  // tide/hospital/carpark added later
+        case .tide, .tideSkin:
+            return params["station"] ?? ""  // board fetches HHOT for this station
+        default: return ""  // hospital/carpark added later
         }
     }
 
@@ -279,6 +281,10 @@ struct ScreenLayout: Codable, Equatable {
                     let s = ScreenLayout.fetchParamString(kind: c.kind, params: line.params)
                     if !s.isEmpty { out.append((DashProtocol.CardWire.transit, UInt8(base + i), s)) }
                 }
+            } else if c.kind == .tideSkin {
+                // The tide skin reads the Tide widget inst 0.
+                let s = ScreenLayout.fetchParamString(kind: .tide, params: c.params)
+                if !s.isEmpty { out.append((DashProtocol.CardWire.tide, 0, s)) }
             } else {
                 let s = ScreenLayout.fetchParamString(kind: c.kind, params: c.params)
                 if !s.isEmpty { out.append((c.kind.wireType, c.instance, s)) }

@@ -271,6 +271,22 @@ struct PageEditorView: View {
                                  ? "揀一個九巴站，自動顯示嗰站所有經過嘅巴士（好似真站牌）。"
                                  : "揀最多 4 條路線／車站，喺顯示屏用真 KMB 站牌樣顯示。")
                         }
+                    } else if layout.pages[pi].cards.first?.kind == .tideSkin {
+                        Section {
+                            Label("潮汐", systemImage: "water.waves")
+                            Picker("潮汐站", selection: Binding(
+                                get: { layout.pages[pi].cards[0].params["station"] ?? "QUB" },
+                                set: { code in
+                                    layout.pages[pi].cards[0].params["station"] = code
+                                    commit()
+                                })) {
+                                ForEach(TideService.stations, id: \.code) { s in
+                                    Text(s.name).tag(s.code)
+                                }
+                            }
+                        } footer: {
+                            Text("揀潮汐站，家用模式下顯示屏自己攞天文台潮汐數據。")
+                        }
                     } else {
                         Section {
                             Label(layout.pages[pi].cards.first?.kind.displayName ?? "",
