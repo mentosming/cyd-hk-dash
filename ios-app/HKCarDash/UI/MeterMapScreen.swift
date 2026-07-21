@@ -126,6 +126,22 @@ struct NavTarget: Identifiable {
     let coord: CLLocationCoordinate2D
 }
 
+/// A place to recentre the map on (from search). The token makes each request
+/// distinct so the map re-focuses even on the same coordinate.
+struct MapFocus: Equatable {
+    var lat: Double
+    var lng: Double
+    var token = UUID()
+}
+
+/// One place-search result.
+struct SearchHit: Identifiable {
+    let id = UUID()
+    let name: String
+    let subtitle: String
+    let coord: CLLocationCoordinate2D
+}
+
 /// Builds driving-directions URLs for the installed navigation apps. HK sits
 /// outside the mainland GCJ-02 offset zone, so raw WGS-84 works for all three.
 enum NavApps {
@@ -218,6 +234,10 @@ struct MeterMapScreen: View {
     // the flip and we can re-source the occupancy snapshot.
     @AppStorage(DemoMode.key) private var demoEnabled = false
     @AppStorage("mapLayer") private var layerRaw = MapLayer.both.rawValue
+    @State private var searchText = ""
+    @State private var searchResults: [SearchHit] = []
+    @State private var searching = false
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -238,7 +258,14 @@ struct MeterMapScreen: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
             }
-            .overlay(alignment: .top) { layerPicker.padding(.horizontal, 12).padding(.top, 6) }
+            .overlay(alignment: .top) {
+                VStack(spacing: 6) {
+                    layerPicker
+                    searchBar
+                    if !searchResults.isEmpty { searchResultsList }
+                }
+                .padding(.horizontal, 12).padding(.top, 6)
+            }
             .overlay(alignment: .topTrailing) { statusPill.padding(.horizontal, 12).padding(.top, 52) }
             .overlay(alignment: .center) {
                 if model.tooZoomedOut && model.layer.showsMeters {
@@ -310,6 +337,81 @@ struct MeterMapScreen: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
     }
 
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜尋地點 / 地址", text: $searchText)
+                .textFieldStyle(.plain)
+                .submitLabel(.search)
+                .focused($searchFocused)
+                .onSubmit { Task { await runSearch() } }
+            if searching {
+                ProgressView().controlSize(.mini)
+            } else if !searchText.isEmpty {
+                Button {
+                    searchText = ""; searchResults = []
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var searchResultsList: some View {
+        VStack(spacing: 0) {
+            ForEach(searchResults) { hit in
+                Button { focus(hit) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "mappin.circle.fill").foregroundStyle(Brand.teal)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(hit.name).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                            if !hit.subtitle.isEmpty {
+                                Text(hit.subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if hit.id != searchResults.last?.id { Divider() }
+            }
+        }
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// Search Apple's place database, biased to Hong Kong.
+    private func runSearch() async {
+        let q = searchText.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { searchResults = []; return }
+        searching = true; defer { searching = false }
+        let req = MKLocalSearch.Request()
+        req.naturalLanguageQuery = q
+        req.region = MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: 22.32, longitude: 114.17),
+            latitudinalMeters: 45_000, longitudinalMeters: 45_000)
+        guard let resp = try? await MKLocalSearch(request: req).start() else {
+            searchResults = []; return
+        }
+        searchResults = resp.mapItems.prefix(6).map { item in
+            let p = item.placemark
+            let sub = [p.thoroughfare, p.locality, p.subLocality]
+                .compactMap { $0 }.joined(separator: " ")
+            return SearchHit(name: item.name ?? p.name ?? q,
+                             subtitle: sub, coord: p.coordinate)
+        }
+    }
+
+    private func focus(_ hit: SearchHit) {
+        model.focusRequest = MapFocus(lat: hit.coord.latitude, lng: hit.coord.longitude)
+        searchResults = []
+        searchText = hit.name
+        searchFocused = false
+    }
+
     private var legend: some View {
         HStack(spacing: 8) {
             ForEach([("有空位", Brand.green), ("滿", Brand.red), ("未知", Color.gray)], id: \.0) { l in
@@ -366,6 +468,8 @@ final class MeterMapModel: ObservableObject {
     @Published var layer: MapLayer = .both
     /// Set when a pin's navigation button is tapped → drives the app chooser.
     @Published var navTarget: NavTarget?
+    /// Recentre the map here (set by search); applied then left in place.
+    @Published var focusRequest: MapFocus?
 
     // Carparks (government feed carries coordinates + live vacancy).
     @Published var carparkInfos: [CarparkService.Info] = []
@@ -473,6 +577,7 @@ struct MeterMapView: UIViewRepresentable {
         context.coordinator.applyLayerIfChanged()
         context.coordinator.applyCarparksIfChanged()
         context.coordinator.applyEVIfChanged()
+        context.coordinator.applyFocusIfNeeded()
     }
 
     final class Coord: NSObject, MKMapViewDelegate {
@@ -489,6 +594,7 @@ struct MeterMapView: UIViewRepresentable {
         private var carparksShown = false
         private var lastEVRevision = -1
         private var evShown = false
+        private var lastFocusToken: UUID?
 
         init(model: MeterMapModel, store: MeterStore) {
             self.model = model
@@ -663,6 +769,15 @@ struct MeterMapView: UIViewRepresentable {
             guard lastEVRevision != model.evRevision, let map else { return }
             lastEVRevision = model.evRevision
             syncEV(in: map)
+        }
+
+        /// Recentre on a search result (zoom in enough to show pins).
+        func applyFocusIfNeeded() {
+            guard let f = model.focusRequest, f.token != lastFocusToken, let map else { return }
+            lastFocusToken = f.token
+            map.setRegion(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: f.lat, longitude: f.lng),
+                latitudinalMeters: 1_200, longitudinalMeters: 1_200), animated: true)
         }
 
         private func syncEV(in map: MKMapView) {
