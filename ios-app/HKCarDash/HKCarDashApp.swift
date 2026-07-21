@@ -4,6 +4,8 @@ import SwiftUI
 struct HKCarDashApp: App {
     @StateObject private var coordinator = DashCoordinator()
     @StateObject private var router = Router()
+    @StateObject private var sushiroWatcher = SushiroWatcher()
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("didOnboard") private var didOnboard = false
 
     var body: some Scene {
@@ -11,6 +13,7 @@ struct HKCarDashApp: App {
             RootView()
                 .environmentObject(coordinator)
                 .environmentObject(router)
+                .environmentObject(sushiroWatcher)
                 .preferredColorScheme(.dark)
                 .fullScreenCover(isPresented: .constant(!didOnboard)) {
                     OnboardingView { didOnboard = true }
@@ -25,6 +28,22 @@ struct HKCarDashApp: App {
                     default: break
                     }
                 }
+                // Poll the watched Sushiro queue every 30s while the app is active.
+                .task(id: scenePhase) {
+                    guard scenePhase == .active else { return }
+                    while !Task.isCancelled {
+                        await sushiroWatcher.poll()
+                        try? await Task.sleep(nanoseconds: 30 * 1_000_000_000)
+                    }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .background { sushiroWatcher.scheduleBackgroundRefresh() }
+                }
+        }
+        // Best-effort background poll (iOS decides the timing).
+        .backgroundTask(.appRefresh(SushiroWatcher.bgTaskId)) {
+            await sushiroWatcher.poll()
+            await sushiroWatcher.scheduleBackgroundRefresh()
         }
     }
 }

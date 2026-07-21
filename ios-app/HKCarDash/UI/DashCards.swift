@@ -518,9 +518,47 @@ struct TrafficNewsCardView: View {
 
 struct SushiroCardView: View {
     let stores: [SushiroService.Store]
+    @EnvironmentObject var watcher: SushiroWatcher
+    @State private var showSheet = false
 
     var body: some View {
         Card(title: "壽司郎排隊", icon: "fork.knife", trailing: "Sushiro") {
+            content
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { showSheet = true }
+        .sheet(isPresented: $showSheet) {
+            SushiroWatchView(stores: stores).environmentObject(watcher)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let w = watcher.watch, let s = stores.first(where: { $0.id == w.storeId }) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(s.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                        Text(s.isOpen ? s.area : "休息中").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 6)
+                    waitBadge(s.waitMinutes)
+                }
+                if w.isTracking {
+                    Divider()
+                    HStack {
+                        Text("你嘅籌 \(w.myNumber)").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        if let r = watcher.remaining {
+                            Text(r == 0 ? "就到你！" : "仲差 \(r) 個號")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(r <= w.threshold ? Brand.red : Brand.teal)
+                        } else {
+                            Text("等緊叫號…").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        } else {
             let open = stores.filter { $0.isOpen }.sorted { $0.waitMinutes < $1.waitMinutes }
             if stores.isEmpty {
                 Text("載入中…").font(.callout).foregroundStyle(.secondary)
@@ -538,6 +576,9 @@ struct SushiroCardView: View {
                             waitBadge(s.waitMinutes)
                         }
                     }
+                    Text("撳一下揀分店 / 設定輪候提醒")
+                        .font(.caption2).foregroundStyle(Brand.teal)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }

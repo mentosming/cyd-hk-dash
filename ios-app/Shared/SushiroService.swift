@@ -45,6 +45,24 @@ final class SushiroService {
         }
     }
 
+    static func queueURL(storeId: Int) -> URL {
+        URL(string: "https://sushipass.sushiro.com.hk/api/2.0/remote/groupqueues"
+            + "?region=HK&storeid=\(storeId)")!
+    }
+
+    /// Highest ticket number currently being called at the store (max of the
+    /// `storeQueue` array), or nil when the queue is empty / unavailable. The
+    /// user's "還有多少入座" = their number − this.
+    func fetchCalledNumber(storeId: Int) async -> Int? {
+        var req = URLRequest(url: Self.queueURL(storeId: storeId))
+        req.timeoutInterval = 15
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let q = root["storeQueue"] as? [Any] else { return nil }
+        return q.compactMap { Self.intValue($0) }.max()
+    }
+
     @discardableResult
     func refreshIfStale() async -> Bool {
         guard ageMinutes > 2 || stores.isEmpty else { return true }

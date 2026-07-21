@@ -37,9 +37,11 @@
 		51B408A5AFBDB9841604B0AB /* JourneyTimeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46A30222A483D685699E9654 /* JourneyTimeService.swift */; };
 		522B0D8D78A3792A466D2FAF /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10992A67A70883137850AD33 /* SettingsView.swift */; };
 		590938312C5741B64A37E49E /* LiveDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 864B44B99A8C3FB012907371 /* LiveDataStore.swift */; };
+		590DA65607CB7ED91871CAA8 /* SushiroWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75C37A646569DCE7F821B383 /* SushiroWatcher.swift */; };
 		5BB198DCB88BD9C36827903C /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 078972D6BBF57D77DA31511D /* DeviceView.swift */; };
 		5DFC782FC4D2AD96C08A4D3A /* JourneyTimeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46A30222A483D685699E9654 /* JourneyTimeService.swift */; };
 		602A86A8AA790B6E155309A5 /* FinanceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 253961044DD9FAE13BF861D8 /* FinanceService.swift */; };
+		605383F1808201761320F4B4 /* SushiroWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EE7654D9B1CEBF998932831 /* SushiroWatch.swift */; };
 		66A995CE8954192886B3A1F3 /* M2ServicesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2CCE9BAB1EE4CFADD44EC6E /* M2ServicesTests.swift */; };
 		6A2F2A3CDE595E5D67623D00 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61E773032308B401F26C0ED6 /* QRScannerView.swift */; };
 		6D0639BBD91EED409F41826F /* ScreenLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C61C154FC0EEFBFE8F5007 /* ScreenLayout.swift */; };
@@ -55,6 +57,7 @@
 		7DE78FF57135F6CA84A707E9 /* ShopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45D642DB98F28007F19A43F5 /* ShopView.swift */; };
 		8009AF93EEE484DC52C9E09A /* DashboardConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69632F5920A5CEDBB7CFA11C /* DashboardConfig.swift */; };
 		805F90E44C38E7EEEA491D78 /* WeatherWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A695D1A138CF53EC57CA124 /* WeatherWidget.swift */; };
+		869EE1AA9288E1CA4ED67C9A /* SushiroWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EE7654D9B1CEBF998932831 /* SushiroWatch.swift */; };
 		899216E9BF0EFAA0C5890717 /* WidgetSkinViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9671DA2E7EFA4AF8EBCDDFD /* WidgetSkinViews.swift */; };
 		8A40CF073438E43350D0D9BB /* AstronomyService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E031B0FC02C44EAA5C8F448 /* AstronomyService.swift */; };
 		8B051868C7460AB7C8F8459E /* CityDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16CF4BF8213653D6D812D4DB /* CityDataStore.swift */; };
@@ -73,6 +76,7 @@
 		A5691CC3E6CBEFEED089B240 /* ProductDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E5FBE106DC40030FA0A3672 /* ProductDetailView.swift */; };
 		A6525A5F68E543E70C460624 /* Products.swift in Sources */ = {isa = PBXBuildFile; fileRef = 220B7DCF5A3085BC993CABE8 /* Products.swift */; };
 		A653014CB2448DD6A350085F /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E09E3CF2E5258F8E9A0E455 /* AppGroup.swift */; };
+		A89A16FF70D0D8278F92AC1D /* SushiroWatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB166CE5799EFCE88EAE9EEF /* SushiroWatchView.swift */; };
 		AA49C1193D928D342D19973F /* FuelPriceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */; };
 		AA57DED23085D82A6627AF2C /* DashCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DD18287B8FF7CED4B8B4799 /* DashCards.swift */; };
 		AE9A67EF421BE52C2DC86333 /* HolidayService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5A65F354561208B9192CD2 /* HolidayService.swift */; };
@@ -181,6 +185,7 @@
 		7002428D5D6CBAF58ACF4D33 /* HKCarDashTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = HKCarDashTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7079FEB49521B1EB163AB83A /* DashCentral.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashCentral.swift; sourceTree = "<group>"; };
 		751495A1E8B59B3C88B9B42E /* BoardPreviewCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardPreviewCards.swift; sourceTree = "<group>"; };
+		75C37A646569DCE7F821B383 /* SushiroWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SushiroWatcher.swift; sourceTree = "<group>"; };
 		772722E9EB549692C8CF9668 /* HKCarDash.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HKCarDash.entitlements; sourceTree = "<group>"; };
 		7D8855091A93CE1F5DBD4FAA /* HKCarDashWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HKCarDashWidgets.swift; sourceTree = "<group>"; };
 		7FEB0AE1F049B60FCBA166B3 /* HKCarDash.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HKCarDash.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -188,6 +193,7 @@
 		83C4260DC27C760D82899C3E /* JourneyScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JourneyScanTests.swift; sourceTree = "<group>"; };
 		864B44B99A8C3FB012907371 /* LiveDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveDataStore.swift; sourceTree = "<group>"; };
 		8A695D1A138CF53EC57CA124 /* WeatherWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherWidget.swift; sourceTree = "<group>"; };
+		8EE7654D9B1CEBF998932831 /* SushiroWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SushiroWatch.swift; sourceTree = "<group>"; };
 		9063E9EF5CE2914802544F3D /* TransitService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitService.swift; sourceTree = "<group>"; };
 		91D21423F4373F48EFC3F724 /* DashCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashCoordinator.swift; sourceTree = "<group>"; };
 		9319BE7A64808B38C88AA891 /* TideService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideService.swift; sourceTree = "<group>"; };
@@ -212,6 +218,7 @@
 		CCFF2C3ADED86355B75A4755 /* UsageModeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageModeView.swift; sourceTree = "<group>"; };
 		CF0933874DB159C1B51E57DE /* EditorRenderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorRenderTests.swift; sourceTree = "<group>"; };
 		DAE628B4F520291042E65C7D /* PairingToken.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingToken.swift; sourceTree = "<group>"; };
+		DB166CE5799EFCE88EAE9EEF /* SushiroWatchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SushiroWatchView.swift; sourceTree = "<group>"; };
 		DF7235D4693A9DB84C676FE2 /* JourneyWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JourneyWidget.swift; sourceTree = "<group>"; };
 		E014A41C1DB6C9DC78D572CD /* CarparkService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarparkService.swift; sourceTree = "<group>"; };
 		E9671DA2E7EFA4AF8EBCDDFD /* WidgetSkinViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSkinViews.swift; sourceTree = "<group>"; };
@@ -244,6 +251,7 @@
 				80C61C154FC0EEFBFE8F5007 /* ScreenLayout.swift */,
 				697869AF62FE31F353719F69 /* SlotConfig.swift */,
 				3456C5BC81768DE36656803B /* SushiroService.swift */,
+				8EE7654D9B1CEBF998932831 /* SushiroWatch.swift */,
 				9319BE7A64808B38C88AA891 /* TideService.swift */,
 				A14BB7E73C2B68B3E0D7E3F1 /* TollEngine.swift */,
 				C5A5EE09722DE8D1F2DEB8F0 /* TrafficNewsService.swift */,
@@ -301,6 +309,7 @@
 				50BD080EF9083BE5BEA16F46 /* ScreenLayoutEditorView.swift */,
 				10992A67A70883137850AD33 /* SettingsView.swift */,
 				45D642DB98F28007F19A43F5 /* ShopView.swift */,
+				DB166CE5799EFCE88EAE9EEF /* SushiroWatchView.swift */,
 				CCFF2C3ADED86355B75A4755 /* UsageModeView.swift */,
 				9F62F415099911718294565C /* WifiSetupView.swift */,
 			);
@@ -316,6 +325,7 @@
 				3676FB745460FA1383644B1B /* MeterQueryService.swift */,
 				6528938140480FFDBE428B9C /* MeterStore.swift */,
 				DAE628B4F520291042E65C7D /* PairingToken.swift */,
+				75C37A646569DCE7F821B383 /* SushiroWatcher.swift */,
 				AE0DC87E80D30EC0A1934695 /* TransitCatalog.swift */,
 			);
 			path = Services;
@@ -538,6 +548,7 @@
 				B0350F5CE6872FA3F036AC89 /* ScreenLayout.swift in Sources */,
 				4ED06B8ACDAA1803C6423F43 /* SlotConfig.swift in Sources */,
 				4973A5E911ADF18031D8FB08 /* SushiroService.swift in Sources */,
+				869EE1AA9288E1CA4ED67C9A /* SushiroWatch.swift in Sources */,
 				B212E497633B222572870602 /* TideService.swift in Sources */,
 				98CA771908DD2CC9D78B8B7B /* TollEngine.swift in Sources */,
 				C3052653402029D94B131227 /* TollWidget.swift in Sources */,
@@ -599,6 +610,9 @@
 				7DE78FF57135F6CA84A707E9 /* ShopView.swift in Sources */,
 				8D15A9E6393605DB0B791384 /* SlotConfig.swift in Sources */,
 				942546A6DE95BD3D4BC5FE9B /* SushiroService.swift in Sources */,
+				605383F1808201761320F4B4 /* SushiroWatch.swift in Sources */,
+				A89A16FF70D0D8278F92AC1D /* SushiroWatchView.swift in Sources */,
+				590DA65607CB7ED91871CAA8 /* SushiroWatcher.swift in Sources */,
 				719D015DC6715E8FB5750FA8 /* TideService.swift in Sources */,
 				2347EF5970FFDE4812E05F3F /* TollEngine.swift in Sources */,
 				6E2B94D37E3BE2DE5F50DC39 /* TrafficNewsService.swift in Sources */,
