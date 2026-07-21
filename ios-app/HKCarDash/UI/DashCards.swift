@@ -483,3 +483,136 @@ struct HolidayCardView: View {
         }
     }
 }
+
+// MARK: - 特別交通消息
+
+struct TrafficNewsCardView: View {
+    let incidents: [TrafficNewsService.Incident]
+
+    var body: some View {
+        Card(title: "特別交通消息", icon: "exclamationmark.triangle.fill", trailing: "運輸署") {
+            let active = incidents.filter { $0.status != 2 }
+            if incidents.isEmpty {
+                Text("載入中…").font(.callout).foregroundStyle(.secondary)
+            } else if active.isEmpty {
+                Label("暫無特別交通消息", systemImage: "checkmark.circle.fill")
+                    .font(.callout).foregroundStyle(Brand.green)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(active.prefix(3), id: \.msgID) { inc in
+                        HStack(alignment: .top, spacing: 6) {
+                            Circle().fill(Brand.amber).frame(width: 6, height: 6).padding(.top, 5)
+                            Text(inc.textCht).font(.caption).lineLimit(2)
+                        }
+                    }
+                    if active.count > 3 {
+                        Text("＋另外 \(active.count - 3) 宗").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 壽司郎排隊（最少人開緊嘅分店）
+
+struct SushiroCardView: View {
+    let stores: [SushiroService.Store]
+
+    var body: some View {
+        Card(title: "壽司郎排隊", icon: "fork.knife", trailing: "Sushiro") {
+            let open = stores.filter { $0.isOpen }.sorted { $0.waitMinutes < $1.waitMinutes }
+            if stores.isEmpty {
+                Text("載入中…").font(.callout).foregroundStyle(.secondary)
+            } else if open.isEmpty {
+                Text("暫時全部分店休息").font(.callout).foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 7) {
+                    ForEach(open.prefix(3)) { s in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(s.name).font(.subheadline).lineLimit(1)
+                                Text(s.area).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 6)
+                            waitBadge(s.waitMinutes)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func waitBadge(_ m: Int) -> some View {
+        let colour: Color = m == 0 ? Brand.green : (m < 30 ? Brand.teal : (m < 60 ? Brand.amber : Brand.red))
+        return HStack(alignment: .firstTextBaseline, spacing: 2) {
+            Text(m == 0 ? "即座" : "\(m)")
+                .font(.title3.weight(.bold)).monospacedDigit()
+            if m > 0 { Text("分").font(.caption2) }
+        }
+        .foregroundStyle(colour)
+    }
+}
+
+// MARK: - 日出日落 / 月出月落
+
+struct AstronomyCardView: View {
+    let snapshot: AstronomyService.Snapshot?
+
+    var body: some View {
+        Card(title: "日出日落", icon: "sunrise.fill", trailing: "天文台") {
+            if let s = snapshot {
+                HStack(spacing: 12) {
+                    item("日出", "sunrise.fill", s.sunrise, Brand.amber)
+                    item("日落", "sunset.fill", s.sunset, Brand.red)
+                    item("月出", "moon.stars.fill", s.moonrise, Brand.teal)
+                    item("月落", "moon.fill", s.moonset, Color.gray)
+                }
+            } else {
+                Text("載入中…").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func item(_ label: String, _ icon: String, _ time: String, _ colour: Color) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: icon).font(.callout).foregroundStyle(colour)
+            Text(time.isEmpty ? "—" : time)
+                .font(.subheadline.weight(.semibold)).monospacedDigit()
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - 閃電
+
+struct LightningCardView: View {
+    let snapshot: LightningService.Snapshot?
+
+    var body: some View {
+        Card(title: "閃電", icon: "bolt.fill", trailing: "天文台") {
+            if let s = snapshot {
+                if s.totalCount == 0 {
+                    Label("過去一小時無閃電", systemImage: "checkmark.circle.fill")
+                        .font(.callout).foregroundStyle(Brand.green)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(s.totalCount)")
+                            .font(.system(size: 34, weight: .bold, design: .rounded))
+                            .monospacedDigit().foregroundStyle(Brand.amber)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("次 · 過去一小時").font(.caption).foregroundStyle(.secondary)
+                            if !s.activeRegions.isEmpty {
+                                Text(s.activeRegions.joined(separator: "、"))
+                                    .font(.caption2).lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text("載入中…").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+}

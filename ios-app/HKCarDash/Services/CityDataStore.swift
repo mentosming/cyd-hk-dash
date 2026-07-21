@@ -20,6 +20,10 @@ final class CityDataStore: ObservableObject {
     @Published private(set) var hsi: FinanceService.HSISnapshot?
     @Published private(set) var fx: [UInt8: UInt32] = [:]
     @Published private(set) var nextHoliday: (daysUntil: UInt8, month: UInt8, day: UInt8, name: String)?
+    @Published private(set) var trafficIncidents: [TrafficNewsService.Incident] = []
+    @Published private(set) var sushiroStores: [SushiroService.Store] = []
+    @Published private(set) var astronomy: AstronomyService.Snapshot?
+    @Published private(set) var lightning: LightningService.Snapshot?
 
     // Instanced results (keyed to a card's picked instance)
     @Published private(set) var hospitalBands: [String: UInt8] = [:]
@@ -37,6 +41,10 @@ final class CityDataStore: ObservableObject {
     private let tideSvc = TideService()
     private let carparkSvc = CarparkService()
     private let transitSvc = TransitService()
+    private let trafficSvc = TrafficNewsService()
+    private let sushiroSvc = SushiroService()
+    private let astroSvc = AstronomyService()
+    private let lightningSvc = LightningService()
     private let holidays: HolidayService
 
     // Own staleness gates for the two stateless services (no internal cache)
@@ -53,6 +61,10 @@ final class CityDataStore: ObservableObject {
         fx = financeSvc.fxRates
         carparkVacancy = carparkSvc.vacancies
         hospitalBands = hospitalSvc.bands
+        trafficIncidents = trafficSvc.incidents
+        sushiroStores = sushiroSvc.stores
+        astronomy = astroSvc.snapshot
+        lightning = lightningSvc.snapshot
     }
 
     // MARK: refresh
@@ -92,6 +104,22 @@ final class CityDataStore: ObservableObject {
         if kinds.contains(.hospital) {
             _ = await hospitalSvc.refreshIfStale()
             hospitalBands = hospitalSvc.bands
+        }
+        if kinds.contains(.trafficNews) {
+            _ = await trafficSvc.refreshIfStale()
+            trafficIncidents = trafficSvc.incidents
+        }
+        if kinds.contains(.sushiro) {
+            _ = await sushiroSvc.refreshIfStale()
+            sushiroStores = sushiroSvc.stores
+        }
+        if kinds.contains(.astronomy) {
+            _ = await astroSvc.refreshIfStale()
+            astronomy = astroSvc.snapshot
+        }
+        if kinds.contains(.lightning) {
+            _ = await lightningSvc.refreshIfStale()
+            lightning = lightningSvc.snapshot
         }
 
         // Tide — per configured station (default QUB), month-cached, cheap.

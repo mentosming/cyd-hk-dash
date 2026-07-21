@@ -91,6 +91,10 @@ struct DashboardView: View {
                 (label: $0.label, etas: city.transitETAs[$0.etaKey])
             }
             TransitCardView(lines: lines)
+        case .trafficNews: TrafficNewsCardView(incidents: city.trafficIncidents)
+        case .sushiro: SushiroCardView(stores: city.sushiroStores)
+        case .astronomy: AstronomyCardView(snapshot: city.astronomy)
+        case .lightning: LightningCardView(snapshot: city.lightning)
         case .carpark:
             let id = card.params["parkId"] ?? ""
             let info = city.carparkInfo(id: id)

@@ -16,5 +16,10 @@ struct HKCarDashWidgets: WidgetBundle {
         // Personalized (pick a saved favorite)
         TransitWidget()
         CarparkWidget()
+        // New HK open-data sources
+        TrafficNewsWidget()
+        SushiroWidget()
+        AstronomyWidget()
+        LightningWidget()
     }
 }

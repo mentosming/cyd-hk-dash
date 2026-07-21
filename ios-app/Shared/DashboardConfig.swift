@@ -16,6 +16,8 @@ enum DashKind: String, Codable, CaseIterable, Identifiable {
     case hsi, fx
     // Personalized — need a picked instance (params)
     case hospital, transit, carpark
+    // New HK open-data sources — all HK-wide, zero configuration
+    case trafficNews, sushiro, astronomy, lightning
 
     var id: String { rawValue }
 
@@ -35,6 +37,10 @@ enum DashKind: String, Codable, CaseIterable, Identifiable {
         case .hospital: return "急症室等候"
         case .transit: return "巴士/港鐵到站"
         case .carpark: return "停車場空位"
+        case .trafficNews: return "特別交通消息"
+        case .sushiro: return "壽司郎排隊"
+        case .astronomy: return "日出日落"
+        case .lightning: return "閃電"
         }
     }
 
@@ -54,6 +60,10 @@ enum DashKind: String, Codable, CaseIterable, Identifiable {
         case .hospital: return "cross.case.fill"
         case .transit: return "bus.fill"
         case .carpark: return "parkingsign"
+        case .trafficNews: return "exclamationmark.triangle.fill"
+        case .sushiro: return "fork.knife"
+        case .astronomy: return "sunrise.fill"
+        case .lightning: return "bolt.fill"
         }
     }
 
