@@ -1,5 +1,7 @@
 #include "pair_qr.h"
 
+#include <Arduino.h>
+
 #include "../../include/app_config.h"
 #include "../model/auth_token.h"
 #include "ui_internal.h"
@@ -51,8 +53,19 @@ void pairQRInit() {}
 
 void pairQRUpdate(const AppState& s) {
   // Show the QR whenever not yet authorised so the user can always scan it to
-  // pair; it hides automatically once the app presents a valid token.
-  bool show = s.forceQR || (APP_TOKEN_REQUIRED && !s.authorized);
+  // pair; it hides automatically once the app presents a valid token. But a
+  // healthy phone link briefly drops + re-authorises every few minutes (iOS
+  // connection management), so gate the token-QR behind a grace window — a
+  // sub-grace blip no longer flashes the QR. A manual tap (forceQR) is instant.
+  constexpr uint32_t kQRGraceMs = 5000;
+  static uint32_t unauthedSinceMs = 0;
+  bool unauthed = APP_TOKEN_REQUIRED && !s.authorized;
+  uint32_t now = millis();
+  if (!unauthed) unauthedSinceMs = 0;
+  else if (unauthedSinceMs == 0) unauthedSinceMs = now | 1;
+
+  bool show = s.forceQR ||
+              (unauthed && unauthedSinceMs != 0 && now - unauthedSinceMs >= kQRGraceMs);
   if (show && g_overlay == nullptr) {
     build();
   } else if (!show && g_overlay != nullptr) {
