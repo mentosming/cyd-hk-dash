@@ -281,6 +281,11 @@ void buildPages(const proto::ScreenConfig& cfg) {
     lv_obj_remove_flag(g_tabs[i], LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g_tabs[i], LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(g_tabs[i], onTabTap, LV_EVENT_CLICKED, (void*)(intptr_t)i);
+    // Grow the tap target past the visual bounds so it absorbs the inter-tab
+    // gaps, the screen edge, and GT911 calibration slack. Without this the
+    // left-most tab (過海) was unreachable: left-edge touches clamp to x=0,
+    // which fell in the 4px gap before the first tab rather than on it.
+    lv_obj_set_ext_click_area(g_tabs[i], gap + 8);
 
     const CardDef* first = g_pages[i].nCards ? g_pages[i].cards[0].def : &kCardUnknownDef;
     g_tabLabels[i] = makeLabel(g_tabs[i], &font_cjk_20, COL_TEXT_DIM, first->tabLabel);
