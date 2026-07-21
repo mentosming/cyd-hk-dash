@@ -260,7 +260,17 @@ struct PageEditorView: View {
                                     }))
                             }
                             if k == .transitBoard && layout.pages[pi].cards[0].params["stopMode"] == "1" {
-                                stopModeLink(pi: pi)
+                                let op = layout.pages[pi].cards[0].params["stopOp"] ?? "kmb"
+                                Picker("巴士公司", selection: Binding(
+                                    get: { op },
+                                    set: { layout.pages[pi].cards[0].params["stopOp"] = $0; commit() })) {
+                                    Text("九巴").tag("kmb")
+                                    Text("城巴").tag("ctb")
+                                    Text("混合").tag("mix")
+                                }
+                                .pickerStyle(.segmented)
+                                if op != "ctb" { stopModeLink(pi: pi) }           // 九巴全站
+                                if op != "kmb" { ctbLinesLink(pi: pi) }           // 城巴揀線
                             } else {
                                 skinLinesLink(pi: pi, idx: 0, kind: k)
                             }
@@ -268,7 +278,7 @@ struct PageEditorView: View {
                             Text(k == .mtrBoard
                                  ? "揀最多 4 條港鐵路綫／車站，喺顯示屏用真月台顯示牌樣顯示。"
                                  : layout.pages[pi].cards[0].params["stopMode"] == "1"
-                                 ? "揀一個九巴站，自動顯示嗰站所有經過嘅巴士（好似真站牌）。"
+                                 ? "九巴＝揀一個站自動顯示全部路線；城巴＝喺站揀你要嘅路線；混合＝九巴全站＋你揀嘅城巴線。按 ETA 由近至遠排。"
                                  : "揀最多 4 條路線／車站，喺顯示屏用真 KMB 站牌樣顯示。")
                         }
                     } else if layout.pages[pi].cards.first?.kind == .tideSkin {
@@ -385,6 +395,26 @@ struct PageEditorView: View {
                 Text("車站")
                 Spacer()
                 Text(layout.pages[pi].cards[0].params["stopName"] ?? "未選擇")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // 站頭模式「城巴揀線」: edit the CTB routes shown alongside (混合) or instead
+    // of (城巴) the KMB whole-stop list. Reuses transitBoardLines, CTB-only.
+    @ViewBuilder
+    private func ctbLinesLink(pi: Int) -> some View {
+        NavigationLink {
+            TransitLinesEditor(lines: layout.pages[pi].cards[0].transitBoardLines,
+                               allowedOps: ["ctb"]) { newLines in
+                layout.pages[pi].cards[0].transitBoardLines = newLines
+                commit()
+            }
+        } label: {
+            HStack {
+                Text("城巴路線（最多 4 條）")
+                Spacer()
+                Text("\(layout.pages[pi].cards[0].transitBoardLines.count) 條")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

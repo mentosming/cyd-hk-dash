@@ -67,19 +67,33 @@ final class WidgetPusher {
             let isMtr = board.kind == .mtrBoard
             let base = Int(boardInst[board.id] ?? 0) * 4
 
-            // 站頭模式: one KMB stop → all its routes (top 4 by soonest ETA),
-            // pushed with dynamically-fetched labels.
-            if board.kind == .transitBoard, board.params["stopMode"] == "1",
-               let stopId = board.params["stopId"] {
-                let routes = await TransitService.kmbStopETAs(stopId: stopId)
+            // 站頭模式: merge 九巴全站 (all routes at one KMB stop) and/or 城巴揀線
+            // (specific CTB routes), sort by soonest ETA, push the top 4 with
+            // dynamically-fetched labels. stopOp = kmb | ctb | mix.
+            if board.kind == .transitBoard, board.params["stopMode"] == "1" {
+                let op = board.params["stopOp"] ?? "kmb"
+                var rows: [(label: String, mins: [UInt8], flags: UInt8)] = []
+                if op != "ctb", let stopId = board.params["stopId"] {
+                    for r in await TransitService.kmbStopETAs(stopId: stopId) {
+                        rows.append((TransitCatalog.busLabel(route: r.route, dest: r.destTc),
+                                     r.minutes, r.flags))
+                    }
+                }
+                if op != "kmb" {
+                    for line in board.transitBoardLines {
+                        if let etas = await transit.fetch(params: line.params) {
+                            rows.append((line.label, etas.minutes, etas.flags))
+                        }
+                    }
+                }
+                rows.sort { stopSoonest($0.mins) < stopSoonest($1.mins) }
                 var labels: [(type: UInt8, inst: UInt8, label: String)] = []
-                for (i, r) in routes.prefix(4).enumerated() {
-                    let label = TransitCatalog.busLabel(route: r.route, dest: r.destTc)
-                    labels.append((DashProtocol.CardWire.transit, UInt8(base + i), label))
+                for (i, r) in rows.prefix(4).enumerated() {
+                    labels.append((DashProtocol.CardWire.transit, UInt8(base + i), r.label))
                     records.append(.init(type: DashProtocol.CardWire.transit, inst: UInt8(base + i),
                                          payload: DashProtocol.transitPayload(
-                                            eta1: r.minutes[0], eta2: r.minutes[1],
-                                            eta3: r.minutes[2], flags: r.flags)))
+                                            eta1: r.mins[0], eta2: r.mins[1],
+                                            eta3: r.mins[2], flags: r.flags)))
                 }
                 for chunk in DashProtocol.encodeCardLabels(labels) {
                     central.write(chunk, to: DashProtocol.UUIDs.cardLabels)
@@ -109,6 +123,15 @@ final class WidgetPusher {
             central.write(data, to: DashProtocol.UUIDs.widgetData)
         }
         log("已推送 widget 數據（\(records.count) 項）")
+    }
+
+    /// Sort key for stop-mode rows: 即到 first, real minutes next, N/A last.
+    private func stopSoonest(_ m: [UInt8]) -> Int {
+        switch m.first ?? DashProtocol.etaNA {
+        case DashProtocol.etaArriving: return 0
+        case DashProtocol.etaNA, DashProtocol.etaNoService: return 999
+        default: return Int(m.first ?? DashProtocol.etaNA)
+        }
     }
 
     // MARK: per-kind assembly
