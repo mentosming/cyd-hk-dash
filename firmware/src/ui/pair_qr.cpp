@@ -57,7 +57,7 @@ void pairQRUpdate(const AppState& s) {
   // healthy phone link briefly drops + re-authorises every few minutes (iOS
   // connection management), so gate the token-QR behind a grace window — a
   // sub-grace blip no longer flashes the QR. A manual tap (forceQR) is instant.
-  constexpr uint32_t kQRGraceMs = 5000;
+  constexpr uint32_t kQRGraceMs = 60000;  // only surface the QR after >1 min unauthorised
   static uint32_t unauthedSinceMs = 0;
   bool unauthed = APP_TOKEN_REQUIRED && !s.authorized;
   uint32_t now = millis();
