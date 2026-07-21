@@ -26,6 +26,7 @@ final class DashCentral: NSObject {
     weak var delegate: DashCentralDelegate?
 
     private static let savedPeripheralKey = "savedPeripheralUUID"
+    private static let restoreId = "com.kmai.hkcardash.central"
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -64,11 +65,13 @@ final class DashCentral: NSObject {
 
     override init() {
         super.init()
-        // No state restoration for now — a restored, stale peripheral (to a
-        // board that has since reset) confused the connection state machine.
-        // Foreground scan-by-name is reliable; background reconnect can be
-        // layered back on once this is solid.
-        central = CBCentralManager(delegate: self, queue: nil)
+        // State restoration lets iOS relaunch us in the BACKGROUND when the board
+        // has a BLE event (so the link survives the app being suspended/killed in
+        // the car). The old stale-peripheral hazard is gone: the board now uses a
+        // stable static-random address, so a restored peripheral is always the
+        // same board, and willRestoreState re-discovers before trusting it.
+        central = CBCentralManager(delegate: self, queue: nil,
+                                   options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restoreId])
     }
 
     /// Scan for the device by name. Scanning with nil services (then filtering
@@ -191,6 +194,25 @@ final class DashCentral: NSObject {
 }
 
 extension DashCentral: CBCentralManagerDelegate {
+    // iOS relaunched us in the background (or restored on cold start) with our
+    // previously-connected board. Re-adopt it so the existing link keeps working
+    // without a fresh scan; re-discover services to rebuild every characteristic
+    // ref (also covers a GATT change while we were away).
+    func centralManager(_ central: CBCentralManager,
+                        willRestoreState dict: [String: Any]) {
+        guard let peripherals =
+                dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
+              let p = peripherals.first else { return }
+        log("背景還原連接")
+        peripheral = p
+        p.delegate = self
+        if p.state == .connected {
+            isConnected = true
+            p.discoverServices([CBUUID(string: DashProtocol.UUIDs.service)])
+        }
+        // If it isn't connected, poweredOn → ensureConnected() reconnects below.
+    }
+
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
