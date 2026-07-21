@@ -167,8 +167,21 @@ final class DashCentral: NSObject {
             adoptAndConnect(p)
             return
         }
-        // …otherwise scan by name.
+        // …else register a PERSISTENT pending connect to the known peripheral.
+        // Unlike a scan, connect(_:) survives the app being backgrounded/relaunched
+        // and reconnects the moment the board is back in range (car powers up).
+        if let saved = retrieveSaved() {
+            adoptAndConnect(saved)
+        }
+        // Scan too — catches an identifier change (e.g. bonds were cleared).
         startPairing()
+    }
+
+    /// The bonded peripheral by its saved identifier (disconnected is fine).
+    private func retrieveSaved() -> CBPeripheral? {
+        guard let s = UserDefaults.standard.string(forKey: Self.savedPeripheralKey),
+              let uuid = UUID(uuidString: s) else { return nil }
+        return central.retrievePeripherals(withIdentifiers: [uuid]).first
     }
 
     /// Adopt a peripheral and make sure it's connected & (re)discovered.
@@ -258,7 +271,10 @@ extension DashCentral: CBCentralManagerDelegate {
         chrWifiConfig = nil; chrWifiStatus = nil
         delegate?.dashCentralDisconnected(self)
         if autoReconnect {
-            log("已斷線，重新掃描連接")
+            log("已斷線，等待自動重連")
+            // Persistent pending reconnect — iOS re-links the moment the board is
+            // seen again, even while we're backgrounded/suspended. Scan as backup.
+            if let p = peripheral { central.connect(p, options: nil) }
             startPairing()
         } else {
             log("已取消配對，停止自動連接")

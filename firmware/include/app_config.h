@@ -6,11 +6,14 @@
 
 // BLE
 #define BLE_DEVICE_NAME      "CYD-DASH"
-// Just Works bonding. Clients that kept a stale bond (from earlier firmware)
-// otherwise fail to connect with CBError 14 "Peer removed pairing information";
-// re-bonding on connect self-heals their record. The app-layer token
-// (APP_TOKEN_REQUIRED) is the actual write authorisation.
-#define BLE_REQUIRE_BONDING 1
+// No BLE bonding. Bonding (Just Works) kept going stale on iOS — after a few
+// app reinstalls / board reflashes the phone couldn't connect at all (CBError
+// 14), while an unbonded client (e.g. a Mac) connected fine and read every
+// characteristic. Since the app-layer token (APP_TOKEN_REQUIRED) is the actual
+// write authorisation and the data is public HK open-data, bonding bought
+// fragility for no real security. With this off, writes are plain (no WRITE_ENC)
+// so the phone connects unbonded like any other client — rock-solid reconnects.
+#define BLE_REQUIRE_BONDING 0
 #define BLE_PASSKEY 924031
 #define UUID_SERVICE   "9A3F0001-6D2C-4C8A-9B4E-1F2E3D4C5B6A"
 #define UUID_JOURNEY   "9A3F0002-6D2C-4C8A-9B4E-1F2E3D4C5B6A"
