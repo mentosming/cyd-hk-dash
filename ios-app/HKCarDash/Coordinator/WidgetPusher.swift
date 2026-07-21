@@ -58,19 +58,27 @@ final class WidgetPusher {
             if trafficCards.contains(where: { isDue($0, every: 180, force: force) }) {
                 await trafficNews.refreshIfStale()
             }
+            let wire = DashProtocol.CardWire.trafficNews
             let active = trafficNews.incidents.filter { $0.status != 2 }
-            let count = UInt8(clamping: active.count)
-            let headline = active.first.map { String($0.textCht.prefix(13)) } ?? ""
+            let total = UInt8(clamping: active.count)
+            let pushed = min(active.count, 6)   // board cycles these; store is shared (18 slots)
+            // Push each incident as an instance 0..pushed-1; the board rotates them.
+            // Drop board-missing glyphs first (no □), then take 13 renderable chars.
             var labels: [(type: UInt8, inst: UInt8, label: String)] = []
-            for card in trafficCards {
-                records.append(.init(type: card.kind.wireType, inst: card.instance,
-                                     payload: Data([count])))
-                labels.append((card.kind.wireType, card.instance, headline))
-                lastPush[key(card)] = Date()
+            for i in 0..<max(pushed, active.isEmpty ? 0 : 1) {
+                let headline = i < active.count
+                    ? String(GlyphSet.sanitize(active[i].textCht).prefix(13)) : ""
+                records.append(.init(type: wire, inst: UInt8(i),
+                                     payload: Data([total, UInt8(max(pushed, 1))])))
+                labels.append((wire, UInt8(i), headline))
+            }
+            if active.isEmpty {   // 0 incidents: instance 0 carries the "正常" state
+                records.append(.init(type: wire, inst: 0, payload: Data([0, 1])))
             }
             for chunk in DashProtocol.encodeCardLabels(labels) {
                 central.write(chunk, to: DashProtocol.UUIDs.cardLabels)
             }
+            for card in trafficCards { lastPush[key(card)] = Date() }
         }
 
         for card in layout.allCards {
