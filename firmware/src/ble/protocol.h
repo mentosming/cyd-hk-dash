@@ -184,6 +184,8 @@ enum CardType : uint8_t {
   kCardTollSkin = 0x1D,      // large; 易通行 toll board (on-board toll engine)
   kCardClockSkin = 0x1E,     // large; big clock + date (+ weather if present)
   kCardTideSkin = 0x1F,      // large; full-screen tide chart (reads Tide inst 0)
+  kCardTrafficNews = 0x20,   // small; active-incident count (payload[0]) + newest
+                             // headline (CardLabels). 特別交通消息 / 運輸署
 };
 
 // Transit TLV flags byte: low nibble = state bits (b0 scheduled-not-realtime,

@@ -44,6 +44,7 @@ const CardDef* cardDefFor(uint8_t type) {
     case proto::kCardTollSkin: return &kCardTollSkinDef;
     case proto::kCardClockSkin: return &kCardClockSkinDef;
     case proto::kCardTideSkin: return &kCardTideSkinDef;
+    case proto::kCardTrafficNews: return &kCardTrafficNewsDef;
     default: return &kCardUnknownDef;
   }
 }

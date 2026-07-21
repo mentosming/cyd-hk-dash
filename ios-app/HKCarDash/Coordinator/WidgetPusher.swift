@@ -17,6 +17,7 @@ final class WidgetPusher {
     let tides = TideService()
     let carparks = CarparkService()
     let transit = TransitService()
+    let trafficNews = TrafficNewsService()
 
     private var lastPush: [String: Date] = [:]  // "kind#inst" → last push
     private var pushing = false                 // re-entrancy guard (async flow)
@@ -48,6 +49,28 @@ final class WidgetPusher {
             .compactMap { $0.params["parkId"] }
         if !dueCarparkIDs.isEmpty {
             await carparks.refreshVacancy(ids: dueCarparkIDs)
+        }
+
+        // 特別交通消息: count in the payload, newest headline as a dynamic label
+        // (the card text is not user-set, so it can't ride the static labelEntries).
+        let trafficCards = layout.allCards.filter { $0.kind == .trafficNews }
+        if !trafficCards.isEmpty {
+            if trafficCards.contains(where: { isDue($0, every: 180, force: force) }) {
+                await trafficNews.refreshIfStale()
+            }
+            let active = trafficNews.incidents.filter { $0.status != 2 }
+            let count = UInt8(clamping: active.count)
+            let headline = active.first.map { String($0.textCht.prefix(13)) } ?? ""
+            var labels: [(type: UInt8, inst: UInt8, label: String)] = []
+            for card in trafficCards {
+                records.append(.init(type: card.kind.wireType, inst: card.instance,
+                                     payload: Data([count])))
+                labels.append((card.kind.wireType, card.instance, headline))
+                lastPush[key(card)] = Date()
+            }
+            for chunk in DashProtocol.encodeCardLabels(labels) {
+                central.write(chunk, to: DashProtocol.UUIDs.cardLabels)
+            }
         }
 
         for card in layout.allCards {
@@ -251,6 +274,8 @@ final class WidgetPusher {
                             events.map { ($0.kind, $0.minOfDay, $0.heightDm) }))
         case .tollSkin, .clockSkin:
             return nil  // computed on-board (toll engine / clock) — no data push
+        case .trafficNews:
+            return nil  // handled in push() — count payload + dynamic headline label
         }
     }
 }

@@ -15,6 +15,7 @@ enum CardKind: String, Codable, CaseIterable, Identifiable {
     case tollSkin       // 過海收費 full-screen skin (on-board toll engine)
     case clockSkin      // 時鐘 full-screen skin
     case tideSkin       // 潮汐 full-screen skin (reads Tide inst 0)
+    case trafficNews    // 特別交通消息 small card (count + newest headline label)
 
     var id: String { rawValue }
 
@@ -40,6 +41,7 @@ enum CardKind: String, Codable, CaseIterable, Identifiable {
         case .tollSkin: return DashProtocol.CardWire.tollSkin
         case .clockSkin: return DashProtocol.CardWire.clockSkin
         case .tideSkin: return DashProtocol.CardWire.tideSkin
+        case .trafficNews: return DashProtocol.CardWire.trafficNews
         }
     }
 
@@ -74,6 +76,7 @@ enum CardKind: String, Codable, CaseIterable, Identifiable {
         case .tollSkin: return "過海收費（全屏）"
         case .clockSkin: return "時鐘（全屏）"
         case .tideSkin: return "潮汐（全屏）"
+        case .trafficNews: return "特別交通消息"
         }
     }
 
@@ -82,7 +85,7 @@ enum CardKind: String, Codable, CaseIterable, Identifiable {
     /// the firmware renderer is already in place for when it lands.
     static var selectable: [CardKind] {
         [.tunnel, .route, .transitBoard, .mtrBoard, .weather, .transit, .carpark,
-         .hospital, .aqhi, .tide, .hsi, .fx, .holiday, .meters, .fuel]
+         .hospital, .aqhi, .tide, .trafficNews, .hsi, .fx, .holiday, .meters, .fuel]
     }
 }
 

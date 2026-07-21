@@ -191,6 +191,7 @@ enum DashProtocol {
         static let tollSkin: UInt8 = 0x1D
         static let clockSkin: UInt8 = 0x1E
         static let tideSkin: UInt8 = 0x1F
+        static let trafficNews: UInt8 = 0x20
     }
 
     /// MTR line code → colour index for the MtrBoard skin, packed into the

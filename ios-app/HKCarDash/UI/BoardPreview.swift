@@ -174,6 +174,7 @@ extension CardKind {
         case .tollSkin: return "收費"
         case .clockSkin: return "時鐘"
         case .tideSkin: return "潮汐"
+        case .trafficNews: return "路面"
         }
     }
 }
