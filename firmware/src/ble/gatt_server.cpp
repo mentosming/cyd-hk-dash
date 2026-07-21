@@ -43,6 +43,10 @@ volatile bool g_kickedThisConn = false;
 volatile uint32_t g_subscribedAtMs = 0;
 volatile bool g_needPairSent = false;
 uint32_t g_lastJourneyTickMs = 0;
+// Liveness for the self-heal watchdog: any authorised write (the app writes
+// TimeSync every journey tick) proves the phone isn't wedged, even when the
+// journey payload is unchanged and deduped app-side.
+volatile uint32_t g_lastAuthedWriteMs = 0;
 
 // App-layer authorization gate. With APP_TOKEN_REQUIRED, data writes are
 // ignored until the phone presents the correct token on the Auth char.
@@ -207,6 +211,7 @@ class JourneyCB : public NimBLECharacteristicCallbacks {
 class TimeSyncCB : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic* chr, NimBLEConnInfo&) override {
     if (!writeAllowed()) return;
+    g_lastAuthedWriteMs = millis() | 1;  // heartbeat: app answered a journey tick
     NimBLEAttValue v = chr->getValue();
     proto::TimeSync ts;
     if (proto::decodeTimeSync(v.data(), v.length(), ts)) {
@@ -377,6 +382,7 @@ class CommandCB : public NimBLECharacteristicCallbacks {
     if (g_subscribed) {
       log_i("Phone subscribed — requesting full resync");
       g_subscribedAtMs = millis();
+      g_lastAuthedWriteMs = millis() | 1;  // grace: don't kick before first tick answered
       notifyCommand(CMD_FULL_RESYNC);
       g_lastJourneyTickMs = millis();
     }
@@ -601,23 +607,20 @@ void tick() {
     notifyCommand(CMD_JOURNEY_TICK);
   }
 
-  // Self-heal watchdog: connected+subscribed but no fresh journey for a full
-  // stale window means the phone app is wedged — force a disconnect so iOS
-  // re-runs the reconnect + resync path. Once per connection.
+  // Self-heal watchdog: connected+subscribed but the app answered NO journey
+  // tick for a full stale window means it's wedged — force a disconnect so iOS
+  // re-runs the reconnect + resync path. Once per connection. Liveness is the
+  // last authorised write (TimeSync every tick), NOT fresh journey data: the
+  // app dedups an unchanged journey payload, so a stable-traffic link is still
+  // healthy and must not be kicked (that caused a ~5-min disconnect + QR loop
+  // in car mode when travel times weren't changing).
   if (!g_kickedThisConn && g_server &&
-      millis() - g_subscribedAtMs > JOURNEY_STALE_S * 1000UL) {
-    AppState s = appstate::snapshot();
-    // journeyReceivedMs also survives from the NVS cache at boot, so compare
-    // against the subscribe time: fresh data must have arrived SINCE then.
-    bool freshSinceSubscribe =
-        s.journeyReceivedMs != 0 && (int32_t)(s.journeyReceivedMs - g_subscribedAtMs) >= 0 &&
-        (millis() - s.journeyReceivedMs) / 1000 <= JOURNEY_STALE_S;
-    if (!freshSinceSubscribe) {
-      g_kickedThisConn = true;
-      log_w("Watchdog: no fresh journey for >%ds while connected — kicking phone",
-            JOURNEY_STALE_S);
-      g_server->disconnect(g_connHandle);
-    }
+      millis() - g_subscribedAtMs > WATCHDOG_STALE_S * 1000UL &&
+      millis() - g_lastAuthedWriteMs > WATCHDOG_STALE_S * 1000UL) {
+    g_kickedThisConn = true;
+    log_w("Watchdog: no authorised write for >%ds while connected — kicking phone",
+          WATCHDOG_STALE_S);
+    g_server->disconnect(g_connHandle);
   }
 }
 

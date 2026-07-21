@@ -46,6 +46,12 @@
 #define JOURNEY_TICK_MS      (120 * 1000UL)
 #define JOURNEY_STALE_S      (5 * 60)
 #define JOURNEY_DEAD_S       (15 * 60)
+// Self-heal watchdog: only kick the phone after this long with no authorised
+// write. Must be generous — iOS throttles background BLE wake-ups the longer the
+// app is suspended, so a healthy backgrounded link can legitimately miss a few
+// 2-min journey ticks. A short window kicked healthy links and broke the very
+// background persistence the user wants.
+#define WATCHDOG_STALE_S     (15 * 60)
 #define METERS_TIMEOUT_MS    (15 * 1000UL)
 #define CLOCK_NVS_SAVE_MS    (15 * 60 * 1000UL)
 
