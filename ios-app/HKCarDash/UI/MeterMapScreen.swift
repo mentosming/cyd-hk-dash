@@ -134,12 +134,14 @@ struct MapFocus: Equatable {
     var token = UUID()
 }
 
-/// One place-search result.
+/// One search result — an Apple place, or one of our own charger/carpark sites.
 struct SearchHit: Identifiable {
     let id = UUID()
     let name: String
     let subtitle: String
     let coord: CLLocationCoordinate2D
+    var icon: String = "mappin.circle.fill"
+    var layer: MapLayer? = nil   // switch to this layer on focus (our own data)
 }
 
 /// Builds driving-directions URLs for the installed navigation apps. HK sits
@@ -364,7 +366,7 @@ struct MeterMapScreen: View {
             ForEach(searchResults) { hit in
                 Button { focus(hit) } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "mappin.circle.fill").foregroundStyle(Brand.teal)
+                        Image(systemName: hit.icon).foregroundStyle(Brand.teal).frame(width: 20)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(hit.name).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
                             if !hit.subtitle.isEmpty {
@@ -383,29 +385,53 @@ struct MeterMapScreen: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
 
-    /// Search Apple's place database, biased to Hong Kong.
+    /// Search our own charger + carpark names first, then Apple's place database
+    /// (biased to Hong Kong) to fill in general locations/addresses.
     private func runSearch() async {
         let q = searchText.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { searchResults = []; return }
         searching = true; defer { searching = false }
+        var hits: [SearchHit] = []
+
+        // Our EV chargers (name / address).
+        for c in model.evChargers
+        where c.nameTc.localizedCaseInsensitiveContains(q)
+            || c.addressTc.localizedCaseInsensitiveContains(q)
+            || c.nameEn.localizedCaseInsensitiveContains(q) {
+            hits.append(SearchHit(name: c.nameTc, subtitle: "充電站 · \(c.addressTc)",
+                                  coord: CLLocationCoordinate2D(latitude: c.lat, longitude: c.lng),
+                                  icon: "bolt.fill", layer: .ev))
+            if hits.count >= 4 { break }
+        }
+        // Our carparks (name).
+        for p in model.carparkInfos where p.name.localizedCaseInsensitiveContains(q) {
+            hits.append(SearchHit(name: p.name, subtitle: "停車場",
+                                  coord: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon),
+                                  icon: "p.square.fill", layer: .carparks))
+            if hits.count >= 8 { break }
+        }
+
+        // Apple places fill the rest.
         let req = MKLocalSearch.Request()
         req.naturalLanguageQuery = q
         req.region = MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: 22.32, longitude: 114.17),
             latitudinalMeters: 45_000, longitudinalMeters: 45_000)
-        guard let resp = try? await MKLocalSearch(request: req).start() else {
-            searchResults = []; return
+        if let resp = try? await MKLocalSearch(request: req).start() {
+            for item in resp.mapItems.prefix(6) {
+                let p = item.placemark
+                let sub = [p.thoroughfare, p.locality, p.subLocality]
+                    .compactMap { $0 }.joined(separator: " ")
+                hits.append(SearchHit(name: item.name ?? p.name ?? q,
+                                      subtitle: sub, coord: p.coordinate))
+                if hits.count >= 10 { break }
+            }
         }
-        searchResults = resp.mapItems.prefix(6).map { item in
-            let p = item.placemark
-            let sub = [p.thoroughfare, p.locality, p.subLocality]
-                .compactMap { $0 }.joined(separator: " ")
-            return SearchHit(name: item.name ?? p.name ?? q,
-                             subtitle: sub, coord: p.coordinate)
-        }
+        searchResults = hits
     }
 
     private func focus(_ hit: SearchHit) {
+        if let l = hit.layer { layerRaw = l.rawValue }   // reveal the right pins
         model.focusRequest = MapFocus(lat: hit.coord.latitude, lng: hit.coord.longitude)
         searchResults = []
         searchText = hit.name
