@@ -59,13 +59,15 @@ final class MeterAnnotation: NSObject, MKAnnotation {
 
 /// What the map shows. Persisted via @AppStorage so it sticks between visits.
 enum MapLayer: String, CaseIterable {
-    case meters, carparks, both
-    var showsMeters: Bool { self != .carparks }
-    var showsCarparks: Bool { self != .meters }
+    case meters, carparks, ev, both
+    var showsMeters: Bool { self == .meters || self == .both }
+    var showsCarparks: Bool { self == .carparks || self == .both }
+    var showsEV: Bool { self == .ev }
     var title: String {
         switch self {
         case .meters: return "咪錶"
         case .carparks: return "停車場"
+        case .ev: return "充電"
         case .both: return "全部"
         }
     }
@@ -96,6 +98,23 @@ final class CarparkAnnotation: NSObject, MKAnnotation {
     }
 
     init(info: CarparkService.Info) { self.info = info }
+}
+
+final class EVAnnotation: NSObject, MKAnnotation {
+    var charger: EVChargerService.Charger
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: charger.lat, longitude: charger.lng)
+    }
+    var title: String? { charger.nameTc }
+    var subtitle: String? {
+        let avail = charger.state == .unknown
+            ? "冇即時資料"
+            : "可用 \(charger.available) / \(charger.total)"
+        return avail + (charger.typesTc.isEmpty ? "" : " · \(charger.typesTc)")
+    }
+
+    init(charger: EVChargerService.Charger) { self.charger = charger }
 }
 
 // MARK: - Navigation hand-off
@@ -257,13 +276,15 @@ struct MeterMapScreen: View {
                 model.allSpaceIDs = coordinator.meterStore.allIDs
                 await model.refreshOccupancy(force: true)
                 await model.refreshCarparks(force: true)
+                await model.refreshEV(force: true)
 
-                // Keep both feeds fresh while the tab is on screen.
+                // Keep the feeds fresh while the tab is on screen.
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(60))
                     if Task.isCancelled { break }
                     await model.refreshOccupancy(force: true)
                     await model.refreshCarparks(force: true)
+                    await model.refreshEV(force: true)
                 }
             }
             .onChange(of: demoEnabled) { _, _ in
@@ -303,6 +324,10 @@ struct MeterMapScreen: View {
                     Image(systemName: "p.square.fill").font(.system(size: 9)).foregroundStyle(.white)
                     Text("停車場").font(.system(size: 10)).foregroundStyle(.white)
                 }
+            }
+            if model.layer == .ev {
+                Divider().frame(height: 10).overlay(.white.opacity(0.4))
+                Text("⚡ 充電 · 環保署").font(.system(size: 10)).foregroundStyle(.white)
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
@@ -364,6 +389,20 @@ final class MeterMapModel: ObservableObject {
         carparkRevision += 1
     }
 
+    // EV chargers (single EPD feed: locations + live available count).
+    @Published var evChargers: [EVChargerService.Charger] = []
+    @Published var evRevision = 0
+    private let evSvc = EVChargerService()
+    private var evAt: Date?
+
+    func refreshEV(force: Bool = false) async {
+        if !force, let at = evAt, -at.timeIntervalSinceNow < 60 { return }
+        _ = await evSvc.refreshIfStale()
+        evChargers = evSvc.chargers
+        evAt = Date()
+        evRevision += 1
+    }
+
     func refreshOccupancy(force: Bool = false) async {
         if !force, let at = occupancyAt, -at.timeIntervalSinceNow < 60 { return }
         isLoading = true
@@ -411,6 +450,8 @@ struct MeterMapView: UIViewRepresentable {
                      forAnnotationViewWithReuseIdentifier: MKMapViewDefaultClusterAnnotationViewReuseIdentifier)
         map.register(CarparkPinView.self,
                      forAnnotationViewWithReuseIdentifier: CarparkPinView.reuseID)
+        map.register(EVPinView.self,
+                     forAnnotationViewWithReuseIdentifier: EVPinView.reuseID)
 
         // Default: Victoria Harbour. Sized in METRES, not degrees — a square
         // degree span on a 2:1 portrait screen gets expanded by MapKit to a
@@ -431,6 +472,7 @@ struct MeterMapView: UIViewRepresentable {
         context.coordinator.reloadIfStoreBecameReady()
         context.coordinator.applyLayerIfChanged()
         context.coordinator.applyCarparksIfChanged()
+        context.coordinator.applyEVIfChanged()
     }
 
     final class Coord: NSObject, MKMapViewDelegate {
@@ -445,6 +487,8 @@ struct MeterMapView: UIViewRepresentable {
         private var lastLayer: MapLayer?
         private var lastCarparkRevision = -1
         private var carparksShown = false
+        private var lastEVRevision = -1
+        private var evShown = false
 
         init(model: MeterMapModel, store: MeterStore) {
             self.model = model
@@ -545,6 +589,12 @@ struct MeterMapView: UIViewRepresentable {
                 v.apply(c)
                 return v
             }
+            if let e = annotation as? EVAnnotation {
+                let v = mapView.dequeueReusableAnnotationView(
+                    withIdentifier: EVPinView.reuseID, for: e) as! EVPinView
+                v.apply(e)
+                return v
+            }
             return nil
         }
 
@@ -557,6 +607,8 @@ struct MeterMapView: UIViewRepresentable {
                 target = NavTarget(name: m.space.street, coord: m.coordinate)
             case let c as CarparkAnnotation:
                 target = NavTarget(name: c.info.name, coord: c.coordinate)
+            case let e as EVAnnotation:
+                target = NavTarget(name: e.charger.nameTc, coord: e.coordinate)
             default:
                 target = nil
             }
@@ -571,6 +623,7 @@ struct MeterMapView: UIViewRepresentable {
             lastLayer = model.layer
             syncAnnotations(in: map)          // adds or clears meters per layer
             syncCarparks(in: map)
+            syncEV(in: map)
         }
 
         /// New carpark vacancy snapshot → (re)add pins and recolour.
@@ -602,6 +655,34 @@ struct MeterMapView: UIViewRepresentable {
                 return a
             }
             if !anns.isEmpty { map.addAnnotations(anns); carparksShown = true }
+        }
+
+        // MARK: EV chargers
+
+        func applyEVIfChanged() {
+            guard lastEVRevision != model.evRevision, let map else { return }
+            lastEVRevision = model.evRevision
+            syncEV(in: map)
+        }
+
+        private func syncEV(in map: MKMapView) {
+            let existing = map.annotations.compactMap { $0 as? EVAnnotation }
+            guard model.layer.showsEV else {
+                if !existing.isEmpty { map.removeAnnotations(existing) }
+                evShown = false
+                return
+            }
+            if evShown {
+                // Refresh availability + colour on the existing pins in place.
+                let byId = Dictionary(model.evChargers.map { ($0.id, $0) }) { a, _ in a }
+                for a in existing where byId[a.charger.id] != nil {
+                    a.charger = byId[a.charger.id]!
+                    (map.view(for: a) as? EVPinView)?.apply(a)
+                }
+                return
+            }
+            let anns = model.evChargers.map { EVAnnotation(charger: $0) }
+            if !anns.isEmpty { map.addAnnotations(anns); evShown = true }
         }
     }
 }
@@ -692,6 +773,51 @@ final class CarparkPinView: MKAnnotationView {
             backgroundColor = UIColor(Brand.red)
         case .unknown:
             label.text = "P"
+            backgroundColor = .systemGray
+        }
+    }
+}
+
+/// EV charger badge — a ⚡ tag with the live available count, green (free) /
+/// red (full) / grey (no data). A different shape again from meters + carparks.
+final class EVPinView: MKAnnotationView {
+    static let reuseID = "ev"
+    private let label = UILabel()
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        canShowCallout = true
+        rightCalloutAccessoryView = MeterPinView.navButton()
+        frame = CGRect(x: 0, y: 0, width: 30, height: 20)
+        layer.cornerRadius = 5
+        layer.borderWidth = 1.5
+        layer.borderColor = UIColor.white.cgColor
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.3
+        layer.shadowRadius = 2
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+        label.font = .systemFont(ofSize: 11, weight: .bold)
+        label.textColor = .white
+        label.textAlignment = .center
+        label.frame = bounds
+        addSubview(label)
+        collisionMode = .rectangle
+        displayPriority = .defaultHigh
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ a: EVAnnotation) {
+        annotation = a
+        switch a.charger.state {
+        case .free:
+            label.text = "⚡\(a.charger.available)"
+            backgroundColor = UIColor(Brand.green)
+        case .full:
+            label.text = "⚡滿"
+            backgroundColor = UIColor(Brand.red)
+        case .unknown:
+            label.text = "⚡"
             backgroundColor = .systemGray
         }
     }

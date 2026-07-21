@@ -76,6 +76,7 @@
 		A5691CC3E6CBEFEED089B240 /* ProductDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E5FBE106DC40030FA0A3672 /* ProductDetailView.swift */; };
 		A6525A5F68E543E70C460624 /* Products.swift in Sources */ = {isa = PBXBuildFile; fileRef = 220B7DCF5A3085BC993CABE8 /* Products.swift */; };
 		A653014CB2448DD6A350085F /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E09E3CF2E5258F8E9A0E455 /* AppGroup.swift */; };
+		A7430BC5D7CEB4E2D7520E59 /* EVChargerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B22F165CB91C04D707FC253 /* EVChargerService.swift */; };
 		A89A16FF70D0D8278F92AC1D /* SushiroWatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB166CE5799EFCE88EAE9EEF /* SushiroWatchView.swift */; };
 		AA49C1193D928D342D19973F /* FuelPriceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */; };
 		AA57DED23085D82A6627AF2C /* DashCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DD18287B8FF7CED4B8B4799 /* DashCards.swift */; };
@@ -100,6 +101,7 @@
 		CDB0371072D683D016F48299 /* CityFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BF4C1D1193F4EA15CB80C0E /* CityFormat.swift */; };
 		D3C03B9EDC3E2F00ECC33FDB /* NewSourceWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFBA52226F4FF4F4360794BF /* NewSourceWidgets.swift */; };
 		D40F20F46BF3401D29560F54 /* FinanceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CC9685CA48C4F4D0D058982 /* FinanceWidget.swift */; };
+		D6217C75DC05E13E0088A461 /* EVChargerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B22F165CB91C04D707FC253 /* EVChargerService.swift */; };
 		D68C85C82DE926283BE07912 /* DashboardEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC420C9B7B2CD1457EF12EB7 /* DashboardEditorView.swift */; };
 		DEF5B3D626C00CD5144BAFFC /* AstronomyService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E031B0FC02C44EAA5C8F448 /* AstronomyService.swift */; };
 		EA426A0E57D860C1D3C20BDC /* HKCarDashWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5AB7A2EEBC8C673FBF2DD081 /* HKCarDashWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -158,6 +160,7 @@
 		220B7DCF5A3085BC993CABE8 /* Products.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Products.swift; sourceTree = "<group>"; };
 		23167C1780D98F9939D59AD5 /* sf_pickup.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = sf_pickup.json; sourceTree = "<group>"; };
 		253961044DD9FAE13BF861D8 /* FinanceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinanceService.swift; sourceTree = "<group>"; };
+		2B22F165CB91C04D707FC253 /* EVChargerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EVChargerService.swift; sourceTree = "<group>"; };
 		3456C5BC81768DE36656803B /* SushiroService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SushiroService.swift; sourceTree = "<group>"; };
 		3676FB745460FA1383644B1B /* MeterQueryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeterQueryService.swift; sourceTree = "<group>"; };
 		3BE0260F7EB0B9A9E3694A12 /* ProtocolV3Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolV3Tests.swift; sourceTree = "<group>"; };
@@ -240,6 +243,7 @@
 				0BF4C1D1193F4EA15CB80C0E /* CityFormat.swift */,
 				69632F5920A5CEDBB7CFA11C /* DashboardConfig.swift */,
 				144D057A4FE9478D56FC208E /* DashProtocol.swift */,
+				2B22F165CB91C04D707FC253 /* EVChargerService.swift */,
 				253961044DD9FAE13BF861D8 /* FinanceService.swift */,
 				47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */,
 				0AA9AB8B26CD5742D10B8664 /* GlyphSet.swift */,
@@ -532,6 +536,7 @@
 				BFA621F68AF547A8463F298C /* CityWidget.swift in Sources */,
 				8D6C17FD2618123DCCA2C27A /* DashProtocol.swift in Sources */,
 				F5260FDB449B1212B40BF273 /* DashboardConfig.swift in Sources */,
+				D6217C75DC05E13E0088A461 /* EVChargerService.swift in Sources */,
 				602A86A8AA790B6E155309A5 /* FinanceService.swift in Sources */,
 				D40F20F46BF3401D29560F54 /* FinanceWidget.swift in Sources */,
 				38FAB5162925C8A9498DD83C /* FuelPriceService.swift in Sources */,
@@ -585,6 +590,7 @@
 				7284FE3A9312E3311E0CBF14 /* DashboardView.swift in Sources */,
 				BEC5FFBDACF307A10991D9F7 /* DemoMode.swift in Sources */,
 				5BB198DCB88BD9C36827903C /* DeviceView.swift in Sources */,
+				A7430BC5D7CEB4E2D7520E59 /* EVChargerService.swift in Sources */,
 				31CFD79354FC9EDB4BA4E45C /* FinanceService.swift in Sources */,
 				AA49C1193D928D342D19973F /* FuelPriceService.swift in Sources */,
 				6FD291B0B87F8B72EFE91363 /* GlyphSet.swift in Sources */,
