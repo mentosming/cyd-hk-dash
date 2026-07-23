@@ -184,8 +184,6 @@ enum CardType : uint8_t {
   kCardTollSkin = 0x1D,      // large; 易通行 toll board (on-board toll engine)
   kCardClockSkin = 0x1E,     // large; big clock + date (+ weather if present)
   kCardTideSkin = 0x1F,      // large; full-screen tide chart (reads Tide inst 0)
-  kCardTrafficNews = 0x20,   // small; active-incident count (payload[0]) + newest
-                             // headline (CardLabels). 特別交通消息 / 運輸署
 };
 
 // Transit TLV flags byte: low nibble = state bits (b0 scheduled-not-realtime,
@@ -198,8 +196,8 @@ constexpr uint8_t kMaxPages = 6;
 constexpr uint8_t kCardsPerPage = 3;
 // Max distinct (type, instance) cards a layout can reference: 6 pages × 3.
 constexpr uint8_t kMaxWidgetInstances = kMaxPages * kCardsPerPage;
-constexpr uint8_t kCardLabelMax = 96;     // up to 32 CJK chars — bus-pole dest,
-                                          // and a scrolling traffic-news headline
+constexpr uint8_t kCardLabelMax = 40;     // up to 13 CJK chars: route + Chinese
+                                          // destination for the bus-pole skin
 constexpr uint8_t kWidgetPayloadMax = 20; // largest per-type TLV payload
 constexpr uint8_t kPageFlagLarge = 0x01;  // page = one full-height card
 constexpr uint8_t kPageFlagSplit = 0x02;  // large page split top/bottom: 2 skins

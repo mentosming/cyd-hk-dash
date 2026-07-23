@@ -30,7 +30,6 @@
 		3D5CA4683C70CCF9D6F13F34 /* OperatingPeriod.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50EC8523787F392806D43470 /* OperatingPeriod.swift */; };
 		40AB132E566D09DF66BC4552 /* WidgetTimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 038570FE9887495B5D062CF1 /* WidgetTimelineTests.swift */; };
 		4559AD4029FEDE52982BE985 /* DashCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91D21423F4373F48EFC3F724 /* DashCoordinator.swift */; };
-		47E5D4A49593377BB5EC6883 /* GlyphSetSanitize.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BB12A8632D941B2CD3E3300 /* GlyphSetSanitize.swift */; };
 		4973A5E911ADF18031D8FB08 /* SushiroService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3456C5BC81768DE36656803B /* SushiroService.swift */; };
 		4CEB41EC5B295C1AC8700CB9 /* TransitService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9063E9EF5CE2914802544F3D /* TransitService.swift */; };
 		4ED06B8ACDAA1803C6423F43 /* SlotConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 697869AF62FE31F353719F69 /* SlotConfig.swift */; };
@@ -78,7 +77,6 @@
 		A6525A5F68E543E70C460624 /* Products.swift in Sources */ = {isa = PBXBuildFile; fileRef = 220B7DCF5A3085BC993CABE8 /* Products.swift */; };
 		A653014CB2448DD6A350085F /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E09E3CF2E5258F8E9A0E455 /* AppGroup.swift */; };
 		A7430BC5D7CEB4E2D7520E59 /* EVChargerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B22F165CB91C04D707FC253 /* EVChargerService.swift */; };
-		A885D85511E32B19C9D2BF61 /* GlyphSetSanitize.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BB12A8632D941B2CD3E3300 /* GlyphSetSanitize.swift */; };
 		A89A16FF70D0D8278F92AC1D /* SushiroWatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB166CE5799EFCE88EAE9EEF /* SushiroWatchView.swift */; };
 		AA49C1193D928D342D19973F /* FuelPriceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */; };
 		AA57DED23085D82A6627AF2C /* DashCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DD18287B8FF7CED4B8B4799 /* DashCards.swift */; };
@@ -198,7 +196,6 @@
 		83C4260DC27C760D82899C3E /* JourneyScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JourneyScanTests.swift; sourceTree = "<group>"; };
 		864B44B99A8C3FB012907371 /* LiveDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveDataStore.swift; sourceTree = "<group>"; };
 		8A695D1A138CF53EC57CA124 /* WeatherWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherWidget.swift; sourceTree = "<group>"; };
-		8BB12A8632D941B2CD3E3300 /* GlyphSetSanitize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlyphSetSanitize.swift; sourceTree = "<group>"; };
 		8EE7654D9B1CEBF998932831 /* SushiroWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SushiroWatch.swift; sourceTree = "<group>"; };
 		9063E9EF5CE2914802544F3D /* TransitService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitService.swift; sourceTree = "<group>"; };
 		91D21423F4373F48EFC3F724 /* DashCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashCoordinator.swift; sourceTree = "<group>"; };
@@ -250,7 +247,6 @@
 				253961044DD9FAE13BF861D8 /* FinanceService.swift */,
 				47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */,
 				0AA9AB8B26CD5742D10B8664 /* GlyphSet.swift */,
-				8BB12A8632D941B2CD3E3300 /* GlyphSetSanitize.swift */,
 				5F5A65F354561208B9192CD2 /* HolidayService.swift */,
 				53972FD957C326E2721D2BA0 /* HospitalService.swift */,
 				46A30222A483D685699E9654 /* JourneyTimeService.swift */,
@@ -546,7 +542,6 @@
 				38FAB5162925C8A9498DD83C /* FuelPriceService.swift in Sources */,
 				F105D609B5ADF1C1AF094324 /* FuelWidget.swift in Sources */,
 				16A9E996D8F0121F90B0D8BE /* GlyphSet.swift in Sources */,
-				47E5D4A49593377BB5EC6883 /* GlyphSetSanitize.swift in Sources */,
 				12CAAB960F1519059F2B2FFE /* HKCarDashWidgets.swift in Sources */,
 				15B21608358EF42A43F90918 /* HolidayService.swift in Sources */,
 				BF650288AD4F9C9F5EA762C6 /* HospitalService.swift in Sources */,
@@ -599,7 +594,6 @@
 				31CFD79354FC9EDB4BA4E45C /* FinanceService.swift in Sources */,
 				AA49C1193D928D342D19973F /* FuelPriceService.swift in Sources */,
 				6FD291B0B87F8B72EFE91363 /* GlyphSet.swift in Sources */,
-				A885D85511E32B19C9D2BF61 /* GlyphSetSanitize.swift in Sources */,
 				1925FD2F410094F864010984 /* HKCarDashApp.swift in Sources */,
 				AE9A67EF421BE52C2DC86333 /* HolidayService.swift in Sources */,
 				0E1CECBD7B42FD3670BF5C82 /* HospitalService.swift in Sources */,

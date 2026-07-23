@@ -17,7 +17,6 @@ final class WidgetPusher {
     let tides = TideService()
     let carparks = CarparkService()
     let transit = TransitService()
-    let trafficNews = TrafficNewsService()
 
     private var lastPush: [String: Date] = [:]  // "kind#inst" → last push
     private var pushing = false                 // re-entrancy guard (async flow)
@@ -49,37 +48,6 @@ final class WidgetPusher {
             .compactMap { $0.params["parkId"] }
         if !dueCarparkIDs.isEmpty {
             await carparks.refreshVacancy(ids: dueCarparkIDs)
-        }
-
-        // 特別交通消息: count in the payload, newest headline as a dynamic label
-        // (the card text is not user-set, so it can't ride the static labelEntries).
-        let trafficCards = layout.allCards.filter { $0.kind == .trafficNews }
-        if !trafficCards.isEmpty {
-            if trafficCards.contains(where: { isDue($0, every: 180, force: force) }) {
-                await trafficNews.refreshIfStale()
-            }
-            let wire = DashProtocol.CardWire.trafficNews
-            let active = trafficNews.incidents.filter { $0.status != 2 }
-            let total = UInt8(clamping: active.count)
-            let pushed = min(active.count, 6)   // board cycles these; store is shared (18 slots)
-            // Push each incident as an instance 0..pushed-1; the board rotates them.
-            // Drop board-missing glyphs first (no □), then take 13 renderable chars.
-            var labels: [(type: UInt8, inst: UInt8, label: String)] = []
-            for i in 0..<max(pushed, active.isEmpty ? 0 : 1) {
-                // Drop board-missing glyphs (no □); the encoder caps to 96 bytes
-                // (~32 CJK) and the board scrolls anything wider than the card.
-                let headline = i < active.count ? GlyphSet.sanitize(active[i].textCht) : ""
-                records.append(.init(type: wire, inst: UInt8(i),
-                                     payload: Data([total, UInt8(max(pushed, 1))])))
-                labels.append((wire, UInt8(i), headline))
-            }
-            if active.isEmpty {   // 0 incidents: instance 0 carries the "正常" state
-                records.append(.init(type: wire, inst: 0, payload: Data([0, 1])))
-            }
-            for chunk in DashProtocol.encodeCardLabels(labels) {
-                central.write(chunk, to: DashProtocol.UUIDs.cardLabels)
-            }
-            for card in trafficCards { lastPush[key(card)] = Date() }
         }
 
         for card in layout.allCards {
@@ -283,8 +251,6 @@ final class WidgetPusher {
                             events.map { ($0.kind, $0.minOfDay, $0.heightDm) }))
         case .tollSkin, .clockSkin:
             return nil  // computed on-board (toll engine / clock) — no data push
-        case .trafficNews:
-            return nil  // handled in push() — count payload + dynamic headline label
         }
     }
 }

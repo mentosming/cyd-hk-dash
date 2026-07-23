@@ -227,7 +227,6 @@ Merge-on-write: each entry is (type, instance, UTF-8 label). Multiple writes wit
 | 0x1D | TollSkin | large | 過海收費全屏 skin — computed on-board (toll engine + clock), no pushed data |
 | 0x1E | ClockSkin | large | 時鐘全屏 skin — HK clock + date (+ Weather widget if present) |
 | 0x1F | TideSkin | large | 潮汐全屏 skin — reads the Tide (0x12) widget inst 0 |
-| 0x20 | TrafficNews | small | 特別交通消息 — WidgetData payload = active-incident count (u8); newest headline pushed as a CardLabels label (truncated ~13 CJK). Phone-push only (not in board home-mode fetch). |
 
 Unknown types (future firmware): board shows "update firmware" placeholder.
 

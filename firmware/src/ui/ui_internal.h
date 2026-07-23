@@ -125,7 +125,6 @@ extern const CardDef kCardWeatherSkinDef;
 extern const CardDef kCardTollSkinDef;
 extern const CardDef kCardClockSkinDef;
 extern const CardDef kCardTideSkinDef;
-extern const CardDef kCardTrafficNewsDef;
 extern const CardDef kCardUnknownDef;
 
 }  // namespace ui
