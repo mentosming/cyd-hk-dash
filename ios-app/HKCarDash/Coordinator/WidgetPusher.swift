@@ -66,8 +66,9 @@ final class WidgetPusher {
             // Drop board-missing glyphs first (no □), then take 13 renderable chars.
             var labels: [(type: UInt8, inst: UInt8, label: String)] = []
             for i in 0..<max(pushed, active.isEmpty ? 0 : 1) {
-                let headline = i < active.count
-                    ? String(GlyphSet.sanitize(active[i].textCht).prefix(13)) : ""
+                // Drop board-missing glyphs (no □); the encoder caps to 96 bytes
+                // (~32 CJK) and the board scrolls anything wider than the card.
+                let headline = i < active.count ? GlyphSet.sanitize(active[i].textCht) : ""
                 records.append(.init(type: wire, inst: UInt8(i),
                                      payload: Data([total, UInt8(max(pushed, 1))])))
                 labels.append((wire, UInt8(i), headline))

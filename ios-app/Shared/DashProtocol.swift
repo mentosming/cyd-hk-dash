@@ -215,7 +215,7 @@ enum DashProtocol {
 
     static let maxPages = 6
     static let cardsPerPage = 3
-    static let cardLabelMaxBytes = 40     // ≤13 CJK chars: route + Chinese destination
+    static let cardLabelMaxBytes = 96     // ≤32 CJK: bus dest, or a scrolling traffic headline
     static let widgetPayloadMaxBytes = 20
     static let maxWritePayload = 180      // hard cap for every characteristic write
 

@@ -9,7 +9,7 @@
 namespace ui {
 namespace {
 
-constexpr uint32_t kRotateMs = 4500;
+constexpr uint32_t kRotateMs = 8000;  // dwell long enough to scroll a full headline
 
 struct Ctx {
   uint8_t idx;
@@ -26,13 +26,16 @@ void* create(lv_obj_t* card, uint8_t) {
   lv_obj_t* title = makeLabel(card, &font_cjk_16, COL_TEXT_DIM, "特別交通消息");
   lv_obj_set_pos(title, 10, 6);
 
-  c->text = makeLabel(card, &font_cjk_16, COL_TEXT, "載入中…");
-  lv_obj_set_pos(c->text, 10, 28);
-  lv_obj_set_width(c->text, lv_pct(66));
-  lv_label_set_long_mode(c->text, LV_LABEL_LONG_DOT);
-
+  // Count sits on the title row (top-right) so the headline gets the full width.
   c->count = makeLabel(card, &font_cjk_20, COL_AMBER, "");
-  lv_obj_align(c->count, LV_ALIGN_RIGHT_MID, -10, 0);
+  lv_obj_align(c->count, LV_ALIGN_TOP_RIGHT, -10, 4);
+
+  // Full-width headline that scrolls (marquee) when it overflows, so the whole
+  // message can be read one incident at a time.
+  c->text = makeLabel(card, &font_cjk_16, COL_TEXT, "載入中…");
+  lv_obj_set_pos(c->text, 10, 30);
+  lv_obj_set_width(c->text, lv_pct(94));
+  lv_label_set_long_mode(c->text, LV_LABEL_LONG_SCROLL_CIRCULAR);
   return c;
 }
 

@@ -198,8 +198,8 @@ constexpr uint8_t kMaxPages = 6;
 constexpr uint8_t kCardsPerPage = 3;
 // Max distinct (type, instance) cards a layout can reference: 6 pages × 3.
 constexpr uint8_t kMaxWidgetInstances = kMaxPages * kCardsPerPage;
-constexpr uint8_t kCardLabelMax = 40;     // up to 13 CJK chars: route + Chinese
-                                          // destination for the bus-pole skin
+constexpr uint8_t kCardLabelMax = 96;     // up to 32 CJK chars — bus-pole dest,
+                                          // and a scrolling traffic-news headline
 constexpr uint8_t kWidgetPayloadMax = 20; // largest per-type TLV payload
 constexpr uint8_t kPageFlagLarge = 0x01;  // page = one full-height card
 constexpr uint8_t kPageFlagSplit = 0x02;  // large page split top/bottom: 2 skins
