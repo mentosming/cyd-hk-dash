@@ -9,6 +9,7 @@
 #include "../net/net_data.h"
 #include "calibrate.h"
 #include "pair_qr.h"
+#include "settings.h"
 #include "ui_internal.h"
 
 namespace ui {
@@ -491,6 +492,13 @@ void init() {
   lv_obj_add_flag(g_btDot, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(g_btDot, onBtDotTap, LV_EVENT_CLICKED, nullptr);
 
+  // Settings gear → 車用/家用 + WiFi overlay.
+  lv_obj_t* gear = makeLabel(hdr, &lv_font_montserrat_20, COL_TEXT_DIM, LV_SYMBOL_SETTINGS);
+  lv_obj_align(gear, LV_ALIGN_RIGHT_MID, -108, 0);
+  lv_obj_set_ext_click_area(gear, 14);
+  lv_obj_add_flag(gear, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(gear, [](lv_event_t*) { settingsToggle(); }, LV_EVENT_CLICKED, nullptr);
+
   // ---- Footer container (tab buttons are rebuilt with the pages) ----
   g_ftr = makeBox(g_scr);
   lv_obj_set_pos(g_ftr, 0, SCR_H - FTR_H);
@@ -545,6 +553,7 @@ void tick(const AppState& s) {
     lv_obj_add_flag(g_wifiIcon, LV_OBJ_FLAG_HIDDEN);
 
   pairQRUpdate(s);
+  settingsTick();
 
   // Journey staleness
   bool haveJourney = s.journeyReceivedMs != 0;

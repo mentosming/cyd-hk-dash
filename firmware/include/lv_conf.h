@@ -36,16 +36,17 @@
 #define LV_USE_CHECKBOX 0
 #define LV_USE_DROPDOWN 0
 #define LV_USE_IMAGEBUTTON 0
-#define LV_USE_KEYBOARD 0
+#define LV_USE_BUTTONMATRIX 1  /* required by LV_USE_KEYBOARD */
+#define LV_USE_KEYBOARD 1      /* on-board WiFi password entry (settings) */
 #define LV_USE_LED 0
-#define LV_USE_LIST 0
+#define LV_USE_LIST 1          /* WiFi SSID picker (settings) */
 #define LV_USE_MENU 0
 #define LV_USE_MSGBOX 0
 #define LV_USE_ROLLER 0
 #define LV_USE_SLIDER 0
 #define LV_USE_SPINBOX 0
 #define LV_USE_TABLE 0
-#define LV_USE_TEXTAREA 0
+#define LV_USE_TEXTAREA 1      /* WiFi password field (settings) */
 #define LV_USE_TILEVIEW 0
 #define LV_USE_WIN 0
 
