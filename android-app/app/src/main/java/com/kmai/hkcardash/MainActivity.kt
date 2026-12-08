@@ -9,12 +9,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.toArgb
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.kmai.hkcardash.domain.KmbDeepLink
 import com.kmai.hkcardash.ui.theme.HkCarDashTheme
 import com.kmai.hkcardash.ui.theme.HkPalette
 import com.kmai.hkcardash.ui.today.TodayScreen
 import com.kmai.hkcardash.ui.today.TodayViewModel
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: TodayViewModel by viewModels()
@@ -33,6 +37,12 @@ class MainActivity : ComponentActivity() {
         )
         if (savedInstanceState == null) {
             dispatchDeepLinkIfPresent(intent)
+        }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.runForegroundSchedulers()
+            }
         }
 
         setContent {

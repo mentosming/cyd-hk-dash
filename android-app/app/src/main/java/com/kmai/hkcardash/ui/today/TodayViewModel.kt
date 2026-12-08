@@ -12,18 +12,19 @@ import com.kmai.hkcardash.data.store.KmbPreferencesStore
 import com.kmai.hkcardash.data.store.PersistedKmbState
 import com.kmai.hkcardash.domain.EtaEvaluator
 import com.kmai.hkcardash.domain.EvaluatedEta
+import com.kmai.hkcardash.domain.Freshness
 import com.kmai.hkcardash.domain.KmbDeepLink
 import com.kmai.hkcardash.domain.KmbDemoFixtures
 import com.kmai.hkcardash.widget.KmbWidgetUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class PickerUiState(
@@ -115,6 +116,19 @@ data class TodayUiState(
         get() = activeSnapshot?.let { EtaEvaluator.evaluate(it, nowEpochMillis) }
 }
 
+internal fun shouldRefreshOnVisible(
+    selection: KmbSelection?,
+    liveSnapshot: KmbEtaSnapshot?,
+    isDemoMode: Boolean,
+    isRefreshInFlight: Boolean,
+    nowEpochMillis: Long,
+): Boolean {
+    if (selection == null || isDemoMode || isRefreshInFlight) return false
+    if (liveSnapshot == null || liveSnapshot.isDemo) return true
+    if (liveSnapshot.selection.selectionKey != selection.selectionKey) return true
+    return EtaEvaluator.evaluate(liveSnapshot, nowEpochMillis).freshness != Freshness.FRESH
+}
+
 class TodayViewModel(application: Application) : AndroidViewModel(application) {
     private val store = KmbPreferencesStore(application)
     private val api = KmbApiClient()
@@ -132,8 +146,6 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         observePersistence()
-        startClockTicker()
-        startAutoRefreshLoop()
     }
 
     private fun observePersistence() {
@@ -147,9 +159,11 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                         nowEpochMillis = System.currentTimeMillis(),
                     )
                 }
-                if (!didInitialFetch && persisted.selection != null && !_uiState.value.isDemoMode) {
+                if (!didInitialFetch) {
                     didInitialFetch = true
-                    refreshLiveEta(persisted.selection)
+                    if (persisted.selection != null && !_uiState.value.isDemoMode && !isRefreshInFlight()) {
+                        refreshLiveEta(persisted.selection)
+                    }
                 }
                 if (!initialPersistenceLoaded.isCompleted) {
                     initialPersistenceLoaded.complete(persisted)
@@ -158,35 +172,51 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Advances local clock every 10 seconds so displayed minutes and
-     * fresh -> stale -> expired transitions stay truthful without polling the API.
-     */
-    private fun startClockTicker() {
-        viewModelScope.launch {
-            while (isActive) {
-                delay(10_000L)
-                _uiState.update { it.copy(nowEpochMillis = System.currentTimeMillis()) }
+    suspend fun runForegroundSchedulers() {
+        tickClock()
+        coroutineScope {
+            launch {
+                while (true) {
+                    delay(CLOCK_TICK_INTERVAL_MS)
+                    tickClock()
+                }
             }
-        }
-    }
-
-    /**
-     * Refreshes live KMB ETA every 60 seconds while the app is open and a real
-     * stop is configured (never runs during Demo preview).
-     */
-    private fun startAutoRefreshLoop() {
-        viewModelScope.launch {
-            while (isActive) {
-                delay(60_000L)
-                val state = _uiState.value
-                val selection = state.persistedSelection
-                if (!state.isDemoMode && selection != null && !state.isRefreshing) {
-                    refreshLiveEta(selection)
+            launch {
+                initialPersistenceLoaded.await()
+                val initial = _uiState.value
+                val initialSelection = initial.persistedSelection
+                if (
+                    initialSelection != null &&
+                    shouldRefreshOnVisible(
+                        selection = initialSelection,
+                        liveSnapshot = initial.persistedLiveSnapshot,
+                        isDemoMode = initial.isDemoMode,
+                        isRefreshInFlight = isRefreshInFlight(initial),
+                        nowEpochMillis = System.currentTimeMillis(),
+                    )
+                ) {
+                    refreshLiveEta(initialSelection)
+                }
+                while (true) {
+                    delay(AUTO_REFRESH_INTERVAL_MS)
+                    val state = _uiState.value
+                    val selection = state.persistedSelection
+                    if (selection != null && !state.isDemoMode && !isRefreshInFlight(state)) {
+                        refreshLiveEta(selection)
+                    }
                 }
             }
         }
     }
+
+    private fun tickClock() {
+        _uiState.update { it.copy(nowEpochMillis = System.currentTimeMillis()) }
+    }
+
+    private fun isRefreshInFlight(state: TodayUiState = _uiState.value): Boolean =
+        state.isRefreshing ||
+            refreshJob?.isActive == true ||
+            selectionCommitJob?.isActive == true
 
     fun handleDeepLink(payload: KmbDeepLink.Payload) {
         deepLinkJob?.cancel()
@@ -490,5 +520,10 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshLiveEta(selection)
         }
+    }
+
+    private companion object {
+        const val CLOCK_TICK_INTERVAL_MS = 10_000L
+        const val AUTO_REFRESH_INTERVAL_MS = 60_000L
     }
 }
