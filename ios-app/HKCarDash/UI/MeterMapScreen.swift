@@ -974,7 +974,8 @@ struct CombinedPinLayout: Equatable {
         let overlapY = (carparkPinSize.height + evPinSize.height) * 0.5 + collisionPaddingPt
         let carparkOffsetX = carparkPinSize.width * 0.5 + minGapPt * 0.5
         let evOffsetX = evPinSize.width * 0.5 + minGapPt * 0.5
-        let verticalOffsetY = max(carparkPinSize.height, evPinSize.height) * 0.5 + minGapPt * 0.5
+        let pinHalfHeights = (carparkPinSize.height + evPinSize.height) / 2
+        let verticalOffsetY = (overlapY + pinHalfHeights + minGapPt) / 2
 
         var carparkHits = Array(repeating: 0, count: carparkPoints.count)
         var evHits = Array(repeating: 0, count: evPoints.count)

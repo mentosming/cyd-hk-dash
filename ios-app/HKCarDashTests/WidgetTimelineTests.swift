@@ -292,6 +292,43 @@ final class ParkingMapAndEVTests: XCTestCase {
         XCTAssertEqual(layout.evPresentation(id: 105), .standard)
     }
 
+    func testCombinedPinLayoutMultiOverlapVerticalSplitGuaranteesMinGap() {
+        let carparkPoint = CGPoint(x: 300, y: 100)
+        let evAbovePoint = CGPoint(x: 300, y: 78)
+        let evBelowPoint = CGPoint(x: 300, y: 122)
+
+        let layout = CombinedPinLayout.compute(
+            carparkPoints: [(id: "cp-multi-y", point: carparkPoint)],
+            evPoints: [
+                (id: 201, point: evAbovePoint),
+                (id: 202, point: evBelowPoint),
+            ])
+
+        func frame(at p: CGPoint, offset: CGPoint, size: CGSize) -> CGRect {
+            CGRect(
+                x: p.x + offset.x - size.width / 2,
+                y: p.y + offset.y - size.height / 2,
+                width: size.width,
+                height: size.height)
+        }
+
+        let cp = layout.carparkPresentation(id: "cp-multi-y")
+        let evAbove = layout.evPresentation(id: 201)
+        let evBelow = layout.evPresentation(id: 202)
+        XCTAssertEqual(cp.displayPriority, .required)
+        XCTAssertEqual(evAbove.displayPriority, .required)
+        XCTAssertEqual(evBelow.displayPriority, .required)
+
+        let cpRect = frame(at: carparkPoint, offset: cp.centerOffset, size: CombinedPinLayout.carparkPinSize)
+        let evAboveRect = frame(at: evAbovePoint, offset: evAbove.centerOffset, size: CombinedPinLayout.evPinSize)
+        let evBelowRect = frame(at: evBelowPoint, offset: evBelow.centerOffset, size: CombinedPinLayout.evPinSize)
+
+        XCTAssertFalse(cpRect.intersects(evAboveRect))
+        XCTAssertFalse(cpRect.intersects(evBelowRect))
+        XCTAssertGreaterThanOrEqual(evAboveRect.minY - cpRect.maxY, CombinedPinLayout.minGapPt)
+        XCTAssertGreaterThanOrEqual(evBelowRect.minY - cpRect.maxY, CombinedPinLayout.minGapPt)
+    }
+
     @MainActor
     func testPinViewsResetCombinedOffsetAndPriorityOnReuse() {
         let info = CarparkService.Info(
