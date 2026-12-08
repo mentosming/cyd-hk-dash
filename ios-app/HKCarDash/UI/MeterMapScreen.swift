@@ -652,6 +652,7 @@ struct MeterMapView: UIViewRepresentable {
         private var lastEVRevision = -1
         private var evShown = false
         private var lastFocusToken: UUID?
+        private var combinedLayout: CombinedPinLayout = .empty
 
         init(model: MeterMapModel, store: MeterStore) {
             self.model = model
@@ -668,6 +669,9 @@ struct MeterMapView: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             syncAnnotations(in: mapView)
+            if refreshCombinedLayout(in: mapView) {
+                applyCombinedLayoutToVisibleViews(in: mapView)
+            }
         }
 
         func reloadIfStoreBecameReady() {
@@ -749,13 +753,13 @@ struct MeterMapView: UIViewRepresentable {
             if let c = annotation as? CarparkAnnotation {
                 let v = mapView.dequeueReusableAnnotationView(
                     withIdentifier: CarparkPinView.reuseID, for: c) as! CarparkPinView
-                v.apply(c)
+                v.apply(c, presentation: combinedLayout.carparkPresentation(id: c.info.id))
                 return v
             }
             if let e = annotation as? EVAnnotation {
                 let v = mapView.dequeueReusableAnnotationView(
                     withIdentifier: EVPinView.reuseID, for: e) as! EVPinView
-                v.apply(e)
+                v.apply(e, presentation: combinedLayout.evPresentation(id: e.charger.id))
                 return v
             }
             return nil
@@ -778,12 +782,65 @@ struct MeterMapView: UIViewRepresentable {
             if let target { model.navTarget = target }
         }
 
-        // MARK: carparks + layer
+        // MARK: carparks + layer + co-located combined layout
 
-        /// Layer toggle changed → re-evaluate both annotation sets.
+        private func visibleWidthM(in map: MKMapView) -> CLLocationDistance {
+            let lat = map.region.center.latitude
+            let rectW = map.visibleMapRect.width
+            guard lat.isFinite, rectW.isFinite else { return .nan }
+            return rectW * MKMetersPerMapPointAtLatitude(lat)
+        }
+
+        @discardableResult
+        private func refreshCombinedLayout(in map: MKMapView) -> Bool {
+            let widthM = visibleWidthM(in: map)
+            let next: CombinedPinLayout
+            if model.layer == .both,
+               widthM.isFinite, widthM > 0, widthM <= CombinedPinLayout.localMaxWidthM,
+               map.bounds.width > 0, map.bounds.height > 0 {
+                let candidateRect = map.bounds.insetBy(dx: -60, dy: -60)
+                let carparkPoints: [(id: String, point: CGPoint)] = model.carparkInfos.compactMap { info in
+                    guard info.hasCoord, info.lat.isFinite, info.lon.isFinite else { return nil }
+                    let pt = map.convert(
+                        CLLocationCoordinate2D(latitude: info.lat, longitude: info.lon),
+                        toPointTo: map)
+                    guard pt.x.isFinite, pt.y.isFinite, candidateRect.contains(pt) else { return nil }
+                    return (id: info.id, point: pt)
+                }
+                let evPoints: [(id: Int, point: CGPoint)] = model.evChargers.compactMap { charger in
+                    guard charger.lat.isFinite, charger.lng.isFinite else { return nil }
+                    let pt = map.convert(
+                        CLLocationCoordinate2D(latitude: charger.lat, longitude: charger.lng),
+                        toPointTo: map)
+                    guard pt.x.isFinite, pt.y.isFinite, candidateRect.contains(pt) else { return nil }
+                    return (id: charger.id, point: pt)
+                }
+                next = CombinedPinLayout.compute(carparkPoints: carparkPoints, evPoints: evPoints)
+            } else {
+                next = .empty
+            }
+            guard next != combinedLayout else { return false }
+            combinedLayout = next
+            return true
+        }
+
+        private func applyCombinedLayoutToVisibleViews(in map: MKMapView) {
+            for ann in map.annotations {
+                if let c = ann as? CarparkAnnotation,
+                   let v = map.view(for: c) as? CarparkPinView {
+                    v.apply(c, presentation: combinedLayout.carparkPresentation(id: c.info.id))
+                } else if let e = ann as? EVAnnotation,
+                          let v = map.view(for: e) as? EVPinView {
+                    v.apply(e, presentation: combinedLayout.evPresentation(id: e.charger.id))
+                }
+            }
+        }
+
+        /// Layer toggle changed → re-evaluate all annotation sets and reset offsets/priorities.
         func applyLayerIfChanged() {
             guard lastLayer != model.layer, let map else { return }
             lastLayer = model.layer
+            refreshCombinedLayout(in: map)
             syncAnnotations(in: map)          // adds or clears meters per layer
             syncCarparks(in: map)
             syncEV(in: map)
@@ -793,7 +850,11 @@ struct MeterMapView: UIViewRepresentable {
         func applyCarparksIfChanged() {
             guard lastCarparkRevision != model.carparkRevision, let map else { return }
             lastCarparkRevision = model.carparkRevision
+            let layoutChanged = refreshCombinedLayout(in: map)
             syncCarparks(in: map)
+            if layoutChanged {
+                applyCombinedLayoutToVisibleViews(in: map)
+            }
         }
 
         private func syncCarparks(in map: MKMapView) {
@@ -804,10 +865,11 @@ struct MeterMapView: UIViewRepresentable {
                 return
             }
             if carparksShown {
-                // Just recolour with the latest vacancy.
+                // Just recolour with the latest vacancy and keep combined layout in sync.
                 for a in existing {
                     a.vacancy = model.carparkVacancy[a.info.id]
-                    (map.view(for: a) as? CarparkPinView)?.apply(a)
+                    (map.view(for: a) as? CarparkPinView)?
+                        .apply(a, presentation: combinedLayout.carparkPresentation(id: a.info.id))
                 }
                 return
             }
@@ -825,7 +887,11 @@ struct MeterMapView: UIViewRepresentable {
         func applyEVIfChanged() {
             guard lastEVRevision != model.evRevision, let map else { return }
             lastEVRevision = model.evRevision
+            let layoutChanged = refreshCombinedLayout(in: map)
             syncEV(in: map)
+            if layoutChanged {
+                applyCombinedLayoutToVisibleViews(in: map)
+            }
         }
 
         /// Recentre on a search result (zoom in enough to show pins).
@@ -845,17 +911,102 @@ struct MeterMapView: UIViewRepresentable {
                 return
             }
             if evShown {
-                // Refresh availability + colour on the existing pins in place.
+                // Refresh availability + colour + combined layout on existing pins in place.
                 let byId = Dictionary(model.evChargers.map { ($0.id, $0) }) { a, _ in a }
-                for a in existing where byId[a.charger.id] != nil {
-                    a.charger = byId[a.charger.id]!
-                    (map.view(for: a) as? EVPinView)?.apply(a)
+                for a in existing {
+                    if let updated = byId[a.charger.id] {
+                        a.charger = updated
+                    }
+                    (map.view(for: a) as? EVPinView)?
+                        .apply(a, presentation: combinedLayout.evPresentation(id: a.charger.id))
                 }
                 return
             }
             let anns = model.evChargers.map { EVAnnotation(charger: $0) }
             if !anns.isEmpty { map.addAnnotations(anns); evShown = true }
         }
+    }
+}
+
+// MARK: - Combined-mode overlapping pin layout
+
+/// Computes deterministic screen-space offsets for overlapping carpark + EV
+/// pins in combined (`MapLayer.both`) mode at local zoom without altering real
+/// map coordinates. Non-overlapping pins, coarse zoom, and single-layer modes
+/// keep `.zero` offset and `.defaultHigh` priority.
+struct CombinedPinLayout: Equatable {
+    struct Presentation: Equatable {
+        let centerOffset: CGPoint
+        let displayPriority: MKFeatureDisplayPriority
+
+        static let standard = Presentation(centerOffset: .zero, displayPriority: .defaultHigh)
+    }
+
+    // Rendered badge dimensions (shared with CarparkPinView 26×20 and EVPinView 30×20).
+    static let carparkPinSize = CGSize(width: 26, height: 20)
+    static let evPinSize = CGSize(width: 30, height: 20)
+    static let localMaxWidthM: CLLocationDistance = 2_500
+    static let minGapPt: CGFloat = 6
+    static let collisionPaddingPt: CGFloat = 4
+
+    static let empty = CombinedPinLayout(carparkOffsets: [:], evOffsets: [:])
+
+    let carparkOffsets: [String: CGPoint]
+    let evOffsets: [Int: CGPoint]
+
+    func carparkPresentation(id: String) -> Presentation {
+        guard let offset = carparkOffsets[id] else { return .standard }
+        return Presentation(centerOffset: offset, displayPriority: .required)
+    }
+
+    func evPresentation(id: Int) -> Presentation {
+        guard let offset = evOffsets[id] else { return .standard }
+        return Presentation(centerOffset: offset, displayPriority: .required)
+    }
+
+    static func compute(
+        carparkPoints: [(id: String, point: CGPoint)],
+        evPoints: [(id: Int, point: CGPoint)]
+    ) -> CombinedPinLayout {
+        guard !carparkPoints.isEmpty, !evPoints.isEmpty else { return .empty }
+
+        let overlapX = (carparkPinSize.width + evPinSize.width) * 0.5 + collisionPaddingPt
+        let overlapY = (carparkPinSize.height + evPinSize.height) * 0.5 + collisionPaddingPt
+        let carparkOffsetX = carparkPinSize.width * 0.5 + minGapPt * 0.5
+        let evOffsetX = evPinSize.width * 0.5 + minGapPt * 0.5
+        let verticalOffsetY = max(carparkPinSize.height, evPinSize.height) * 0.5 + minGapPt * 0.5
+
+        var carparkHits = Array(repeating: 0, count: carparkPoints.count)
+        var evHits = Array(repeating: 0, count: evPoints.count)
+        var pairs: [(Int, Int)] = []
+
+        for (ci, c) in carparkPoints.enumerated() {
+            for (ei, e) in evPoints.enumerated() {
+                if abs(c.point.x - e.point.x) < overlapX,
+                   abs(c.point.y - e.point.y) < overlapY {
+                    carparkHits[ci] += 1
+                    evHits[ei] += 1
+                    pairs.append((ci, ei))
+                }
+            }
+        }
+        guard !pairs.isEmpty else { return .empty }
+
+        var carparkOffsets: [String: CGPoint] = [:]
+        var evOffsets: [Int: CGPoint] = [:]
+        for (ci, ei) in pairs {
+            let c = carparkPoints[ci]
+            let e = evPoints[ei]
+            if carparkHits[ci] == 1 && evHits[ei] == 1 {
+                let carparkRight = c.point.x > e.point.x
+                carparkOffsets[c.id] = CGPoint(x: carparkRight ? carparkOffsetX : -carparkOffsetX, y: 0)
+                evOffsets[e.id] = CGPoint(x: carparkRight ? -evOffsetX : evOffsetX, y: 0)
+            } else {
+                carparkOffsets[c.id] = CGPoint(x: 0, y: -verticalOffsetY)
+                evOffsets[e.id] = CGPoint(x: 0, y: verticalOffsetY)
+            }
+        }
+        return CombinedPinLayout(carparkOffsets: carparkOffsets, evOffsets: evOffsets)
     }
 }
 
@@ -915,7 +1066,7 @@ final class CarparkPinView: MKAnnotationView {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
         canShowCallout = true
         rightCalloutAccessoryView = MeterPinView.navButton()
-        frame = CGRect(x: 0, y: 0, width: 26, height: 20)
+        frame = CGRect(origin: .zero, size: CombinedPinLayout.carparkPinSize)
         layer.cornerRadius = 5
         layer.borderWidth = 1.5
         layer.borderColor = UIColor.white.cgColor
@@ -934,7 +1085,14 @@ final class CarparkPinView: MKAnnotationView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func apply(_ a: CarparkAnnotation) {
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        centerOffset = .zero
+        displayPriority = .defaultHigh
+    }
+
+    func apply(_ a: CarparkAnnotation,
+               presentation: CombinedPinLayout.Presentation = .standard) {
         annotation = a
         switch a.state {
         case .vacant:
@@ -946,6 +1104,12 @@ final class CarparkPinView: MKAnnotationView {
         case .unknown:
             label.text = "P"
             backgroundColor = .systemGray
+        }
+        if centerOffset != presentation.centerOffset {
+            centerOffset = presentation.centerOffset
+        }
+        if displayPriority != presentation.displayPriority {
+            displayPriority = presentation.displayPriority
         }
     }
 }
@@ -960,7 +1124,7 @@ final class EVPinView: MKAnnotationView {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
         canShowCallout = true
         rightCalloutAccessoryView = MeterPinView.navButton()
-        frame = CGRect(x: 0, y: 0, width: 30, height: 20)
+        frame = CGRect(origin: .zero, size: CombinedPinLayout.evPinSize)
         layer.cornerRadius = 5
         layer.borderWidth = 1.5
         layer.borderColor = UIColor.white.cgColor
@@ -979,7 +1143,14 @@ final class EVPinView: MKAnnotationView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func apply(_ a: EVAnnotation) {
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        centerOffset = .zero
+        displayPriority = .defaultHigh
+    }
+
+    func apply(_ a: EVAnnotation,
+               presentation: CombinedPinLayout.Presentation = .standard) {
         annotation = a
         switch a.charger.state {
         case .free:
@@ -991,6 +1162,12 @@ final class EVPinView: MKAnnotationView {
         case .unknown:
             label.text = "⚡"
             backgroundColor = .systemGray
+        }
+        if centerOffset != presentation.centerOffset {
+            centerOffset = presentation.centerOffset
+        }
+        if displayPriority != presentation.displayPriority {
+            displayPriority = presentation.displayPriority
         }
     }
 }

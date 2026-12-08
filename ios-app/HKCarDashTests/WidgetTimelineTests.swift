@@ -234,4 +234,91 @@ final class ParkingMapAndEVTests: XCTestCase {
         let fullAnn = EVAnnotation(charger: try XCTUnwrap(byID[2]))
         XCTAssertTrue(fullAnn.subtitle?.contains("可用 0 / 12") == true)
     }
+
+    func testCombinedPinLayoutSeparatesOverlappingScreenPointsDeterministically() {
+        let layout = CombinedPinLayout.compute(
+            carparkPoints: [
+                (id: "cp-same", point: CGPoint(x: 100, y: 100)),
+                (id: "cp-east", point: CGPoint(x: 210, y: 100)),
+                (id: "cp-multi", point: CGPoint(x: 300, y: 100)),
+                (id: "cp-far", point: CGPoint(x: 500, y: 100)),
+            ],
+            evPoints: [
+                (id: 101, point: CGPoint(x: 100, y: 100)),
+                (id: 102, point: CGPoint(x: 200, y: 100)),
+                (id: 103, point: CGPoint(x: 298, y: 100)),
+                (id: 104, point: CGPoint(x: 302, y: 100)),
+                (id: 105, point: CGPoint(x: 600, y: 100)),
+            ])
+
+        func frame(at p: CGPoint, offset: CGPoint, size: CGSize) -> CGRect {
+            CGRect(
+                x: p.x + offset.x - size.width / 2,
+                y: p.y + offset.y - size.height / 2,
+                width: size.width,
+                height: size.height)
+        }
+
+        // Same projected point: separated horizontally with >= minGapPt gap and required priority.
+        let cpSame = layout.carparkPresentation(id: "cp-same")
+        let evSame = layout.evPresentation(id: 101)
+        XCTAssertEqual(cpSame.displayPriority, .required)
+        XCTAssertEqual(evSame.displayPriority, .required)
+        let cpRect = frame(at: CGPoint(x: 100, y: 100), offset: cpSame.centerOffset, size: CombinedPinLayout.carparkPinSize)
+        let evRect = frame(at: CGPoint(x: 100, y: 100), offset: evSame.centerOffset, size: CombinedPinLayout.evPinSize)
+        XCTAssertFalse(cpRect.intersects(evRect))
+        XCTAssertGreaterThanOrEqual(evRect.minX - cpRect.maxX, CombinedPinLayout.minGapPt)
+
+        // Nearby pair preserves left/right screen order without overlapping.
+        let cpEast = layout.carparkPresentation(id: "cp-east")
+        let evWest = layout.evPresentation(id: 102)
+        XCTAssertGreaterThan(cpEast.centerOffset.x, 0)
+        XCTAssertLessThan(evWest.centerOffset.x, 0)
+        XCTAssertFalse(
+            frame(at: CGPoint(x: 210, y: 100), offset: cpEast.centerOffset, size: CombinedPinLayout.carparkPinSize)
+                .intersects(frame(at: CGPoint(x: 200, y: 100), offset: evWest.centerOffset, size: CombinedPinLayout.evPinSize)))
+
+        // Multi-overlap splits layers vertically without overlap.
+        let cpMulti = layout.carparkPresentation(id: "cp-multi")
+        let evMulti = layout.evPresentation(id: 103)
+        XCTAssertLessThan(cpMulti.centerOffset.y, 0)
+        XCTAssertGreaterThan(evMulti.centerOffset.y, 0)
+        XCTAssertFalse(
+            frame(at: CGPoint(x: 300, y: 100), offset: cpMulti.centerOffset, size: CombinedPinLayout.carparkPinSize)
+                .intersects(frame(at: CGPoint(x: 298, y: 100), offset: evMulti.centerOffset, size: CombinedPinLayout.evPinSize)))
+
+        // Non-overlapping pins stay at standard presentation.
+        XCTAssertEqual(layout.carparkPresentation(id: "cp-far"), .standard)
+        XCTAssertEqual(layout.evPresentation(id: 105), .standard)
+    }
+
+    @MainActor
+    func testPinViewsResetCombinedOffsetAndPriorityOnReuse() {
+        let info = CarparkService.Info(
+            id: "cp1", name: "海港城", totalSpaces: 100, lat: 22.295, lon: 114.168, hourlyRate: 30)
+        let charger = EVChargerService.Charger(
+            id: 1, nameTc: "充電站", nameEn: "EV", addressTc: "廣東道",
+            lat: 22.295, lng: 114.168, total: 4, available: 2,
+            openingHoursCh: "24小時", typesTc: "中速×4")
+
+        let cpView = CarparkPinView(annotation: nil, reuseIdentifier: CarparkPinView.reuseID)
+        cpView.apply(
+            CarparkAnnotation(info: info),
+            presentation: .init(centerOffset: CGPoint(x: -16, y: 0), displayPriority: .required))
+        XCTAssertEqual(cpView.centerOffset, CGPoint(x: -16, y: 0))
+        XCTAssertEqual(cpView.displayPriority, .required)
+        cpView.prepareForReuse()
+        XCTAssertEqual(cpView.centerOffset, .zero)
+        XCTAssertEqual(cpView.displayPriority, .defaultHigh)
+
+        let evView = EVPinView(annotation: nil, reuseIdentifier: EVPinView.reuseID)
+        evView.apply(
+            EVAnnotation(charger: charger),
+            presentation: .init(centerOffset: CGPoint(x: 18, y: 0), displayPriority: .required))
+        XCTAssertEqual(evView.centerOffset, CGPoint(x: 18, y: 0))
+        XCTAssertEqual(evView.displayPriority, .required)
+        evView.prepareForReuse()
+        XCTAssertEqual(evView.centerOffset, .zero)
+        XCTAssertEqual(evView.displayPriority, .defaultHigh)
+    }
 }

@@ -198,4 +198,41 @@ final class M2ServicesTests: XCTestCase {
         XCTAssertEqual(etas?.minutes[2], DashProtocol.etaNA)
         XCTAssertEqual(etas?.flags, 0)
     }
+
+    func testCachedETAsRejectsMissingOrInvalidTimestamp() throws {
+        let suiteName = "TransitServiceCacheTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let params = ["op": "kmb", "stop": "STOP1", "route": "1A", "dir": "O"]
+        let key = "transitEta_\(TransitService.key(for: params))"
+        let sample = TransitService.ETAs(minutes: [3, 9, DashProtocol.etaNA], flags: 0)
+        let encoded = try JSONEncoder().encode(sample)
+
+        // Missing _at must be treated as a cache miss rather than fabricating Date().
+        defaults.set(encoded, forKey: key)
+        XCTAssertNil(TransitService.cachedETAs(params: params, defaults: defaults))
+
+        // Zero, negative, non-numeric, and boolean timestamps must also be rejected.
+        let invalidValues: [Any] = [0.0, -42.0, "not-a-timestamp", true]
+        for invalid in invalidValues {
+            defaults.set(invalid, forKey: "\(key)_at")
+            XCTAssertNil(TransitService.cachedETAs(params: params, defaults: defaults))
+        }
+
+        // Valid persisted timestamp is returned verbatim with existing AppGroup keys.
+        let recordedAt = Date(timeIntervalSince1970: 1_784_264_400)
+        defaults.set(recordedAt.timeIntervalSince1970, forKey: "\(key)_at")
+        let cached = try XCTUnwrap(TransitService.cachedETAs(params: params, defaults: defaults))
+        XCTAssertEqual(cached.etas, sample)
+        XCTAssertEqual(cached.at.timeIntervalSince1970, recordedAt.timeIntervalSince1970, accuracy: 0.001)
+
+        // writeCache populates both keys and round-trips cleanly.
+        let roundTripParams = ["op": "mtr", "line": "TKL", "sta": "TKO", "dir": "UP"]
+        let roundTripAt = Date(timeIntervalSince1970: 1_784_265_000)
+        TransitService.writeCache(sample, params: roundTripParams, at: roundTripAt, defaults: defaults)
+        let roundTrip = try XCTUnwrap(TransitService.cachedETAs(params: roundTripParams, defaults: defaults))
+        XCTAssertEqual(roundTrip.etas, sample)
+        XCTAssertEqual(roundTrip.at.timeIntervalSince1970, roundTripAt.timeIntervalSince1970, accuracy: 0.001)
+    }
 }

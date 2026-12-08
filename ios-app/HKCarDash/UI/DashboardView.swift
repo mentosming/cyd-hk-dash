@@ -205,27 +205,21 @@ struct DashboardView: View {
             }
             cardView(card, isCompact: isCompact)
         }
-        .modifier(EditModeCardDragModifier(
+        .modifier(EditModeCardModifier(
             isEditing: isEditing,
             cardID: card.id,
+            widthDisplayName: card.effectiveWidth.displayName,
             onCommitDrop: { sourceID, targetID in
                 withAnimation(.snappy(duration: 0.22)) {
                     if config.moveCard(fromID: sourceID, toID: targetID) {
                         commitConfig(reloadData: false)
                     }
                 }
-            }
+            },
+            onMoveBackward: { shiftCard(card.id, by: -1) },
+            onMoveForward: { shiftCard(card.id, by: 1) },
+            onToggleWidth: { toggleCardWidth(card.id) }
         ))
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(named: Text("向前移")) {
-            shiftCard(card.id, by: -1)
-        }
-        .accessibilityAction(named: Text("向後移")) {
-            shiftCard(card.id, by: 1)
-        }
-        .accessibilityAction(named: Text("切換卡片闊度（目前\(card.effectiveWidth.displayName)）")) {
-            toggleCardWidth(card.id)
-        }
         .accessibilityAction(named: Text("開啟清單編排")) {
             showEditor = true
         }
@@ -343,6 +337,7 @@ struct DashboardView: View {
     }
 
     private func toggleCardWidth(_ id: UUID) {
+        guard isEditing else { return }
         withAnimation(.snappy(duration: 0.22)) {
             if config.toggleWidth(forCardID: id) {
                 commitConfig(reloadData: false)
@@ -351,6 +346,7 @@ struct DashboardView: View {
     }
 
     private func shiftCard(_ id: UUID, by offset: Int) {
+        guard isEditing else { return }
         withAnimation(.snappy(duration: 0.22)) {
             if config.moveCard(id: id, by: offset) {
                 commitConfig(reloadData: false)
@@ -441,12 +437,16 @@ struct DashboardView: View {
     }
 }
 
-// MARK: - Edit-mode-only drag & drop (commits once on valid drop, no stuck state)
+// MARK: - Edit-mode-only drag & drop + VoiceOver mutations (commits once on valid drop, no stuck state)
 
-private struct EditModeCardDragModifier: ViewModifier {
+private struct EditModeCardModifier: ViewModifier {
     let isEditing: Bool
     let cardID: UUID
+    let widthDisplayName: String
     let onCommitDrop: @MainActor (UUID, UUID) -> Void
+    let onMoveBackward: () -> Void
+    let onMoveForward: () -> Void
+    let onToggleWidth: () -> Void
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -459,8 +459,13 @@ private struct EditModeCardDragModifier: ViewModifier {
                     targetID: cardID,
                     onCommitDrop: onCommitDrop
                 ))
+                .accessibilityElement(children: .contain)
+                .accessibilityAction(named: Text("向前移"), onMoveBackward)
+                .accessibilityAction(named: Text("向後移"), onMoveForward)
+                .accessibilityAction(named: Text("切換卡片闊度（目前\(widthDisplayName)）"), onToggleWidth)
         } else {
             content
+                .accessibilityElement(children: .contain)
         }
     }
 }
