@@ -151,3 +151,87 @@ final class DemoModeTests: XCTestCase {
         XCTAssertEqual(a.vacant, b.vacant)
     }
 }
+
+final class ParkingMapAndEVTests: XCTestCase {
+    func testMapAllFilterIncludesMetersCarparksAndEV() {
+        XCTAssertTrue(MapLayer.both.showsMeters)
+        XCTAssertTrue(MapLayer.both.showsCarparks)
+        XCTAssertTrue(MapLayer.both.showsEV)
+
+        XCTAssertTrue(MapLayer.meters.showsMeters)
+        XCTAssertFalse(MapLayer.meters.showsCarparks)
+        XCTAssertFalse(MapLayer.meters.showsEV)
+
+        XCTAssertTrue(MapLayer.carparks.showsCarparks)
+        XCTAssertFalse(MapLayer.carparks.showsEV)
+
+        XCTAssertTrue(MapLayer.ev.showsEV)
+        XCTAssertFalse(MapLayer.ev.showsMeters)
+    }
+
+    func testEVChargerParsePreservesUnknownVsZeroAvailability() throws {
+        let json = """
+        {"data":[
+          {"id":1,"carParkCName":"海港充電站","location":{"lat":22.29,"lng":114.17},
+           "numOfCharger":12,"availableCharger":4},
+          {"id":2,"carParkCName":"爆滿充電站","location":{"lat":22.30,"lng":114.18},
+           "numOfCharger":12,"availableCharger":0},
+          {"id":3,"carParkCName":"缺可用數充電站","location":{"lat":22.31,"lng":114.19},
+           "numOfCharger":12},
+          {"id":4,"carParkCName":"Null可用數充電站","location":{"lat":22.32,"lng":114.20},
+           "numOfCharger":8,"availableCharger":null},
+          {"id":5,"carParkCName":"負一哨兵充電站","location":{"lat":22.33,"lng":114.21},
+           "numOfCharger":6,"availableCharger":-1},
+          {"id":6,"carParkCName":"缺總數與零可用","location":{"lat":22.34,"lng":114.22},
+           "availableCharger":0},
+          {"id":7,"carParkCName":"零總數充電站","location":{"lat":22.35,"lng":114.23},
+           "numOfCharger":0,"availableCharger":0}
+        ]}
+        """.data(using: .utf8)!
+
+        let chargers = try XCTUnwrap(EVChargerService.parse(json))
+        XCTAssertEqual(chargers.count, 7)
+
+        let byID = Dictionary(uniqueKeysWithValues: chargers.map { ($0.id, $0) })
+
+        // Explicit positive availability -> free
+        XCTAssertEqual(byID[1]?.available, 4)
+        XCTAssertEqual(byID[1]?.total, 12)
+        XCTAssertEqual(byID[1]?.state, .free)
+        XCTAssertEqual(byID[1]?.availabilityText, "可用 4 / 12")
+
+        // Explicit zero with positive total -> full (NOT unknown)
+        XCTAssertEqual(byID[2]?.available, 0)
+        XCTAssertEqual(byID[2]?.total, 12)
+        XCTAssertEqual(byID[2]?.state, .full)
+        XCTAssertEqual(byID[2]?.availabilityText, "可用 0 / 12")
+
+        // Missing availableCharger -> unknown (MUST NOT become 0 / full)
+        XCTAssertNil(byID[3]?.available)
+        XCTAssertEqual(byID[3]?.total, 12)
+        XCTAssertEqual(byID[3]?.state, .unknown)
+        XCTAssertEqual(byID[3]?.availabilityText, "冇即時資料（共 12 支）")
+
+        // Explicit null availableCharger -> unknown
+        XCTAssertNil(byID[4]?.available)
+        XCTAssertEqual(byID[4]?.state, .unknown)
+
+        // Negative sentinel (-1) -> unknown
+        XCTAssertNil(byID[5]?.available)
+        XCTAssertEqual(byID[5]?.state, .unknown)
+
+        // Missing total + 0 available -> unknown
+        XCTAssertNil(byID[6]?.total)
+        XCTAssertEqual(byID[6]?.state, .unknown)
+
+        // Zero total -> unknown
+        XCTAssertEqual(byID[7]?.total, 0)
+        XCTAssertEqual(byID[7]?.state, .unknown)
+
+        // Annotation subtitle surfaces unknown truthfully rather than "可用 0 / 12"
+        let unknownAnn = EVAnnotation(charger: try XCTUnwrap(byID[3]))
+        XCTAssertTrue(unknownAnn.subtitle?.contains("冇即時資料") == true)
+        let fullAnn = EVAnnotation(charger: try XCTUnwrap(byID[2]))
+        XCTAssertTrue(fullAnn.subtitle?.contains("可用 0 / 12") == true)
+    }
+}

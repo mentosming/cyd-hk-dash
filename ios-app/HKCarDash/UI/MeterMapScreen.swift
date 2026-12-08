@@ -59,16 +59,16 @@ final class MeterAnnotation: NSObject, MKAnnotation {
 
 /// What the map shows. Persisted via @AppStorage so it sticks between visits.
 enum MapLayer: String, CaseIterable {
-    case meters, carparks, ev, both
+    case both, meters, carparks, ev
     var showsMeters: Bool { self == .meters || self == .both }
     var showsCarparks: Bool { self == .carparks || self == .both }
-    var showsEV: Bool { self == .ev }
+    var showsEV: Bool { self == .ev || self == .both }
     var title: String {
         switch self {
+        case .both: return "全部"
         case .meters: return "咪錶"
         case .carparks: return "停車場"
         case .ev: return "充電"
-        case .both: return "全部"
         }
     }
 }
@@ -108,10 +108,7 @@ final class EVAnnotation: NSObject, MKAnnotation {
     }
     var title: String? { charger.nameTc }
     var subtitle: String? {
-        let avail = charger.state == .unknown
-            ? "冇即時資料"
-            : "可用 \(charger.available) / \(charger.total)"
-        return avail + (charger.typesTc.isEmpty ? "" : " · \(charger.typesTc)")
+        charger.availabilityText + (charger.typesTc.isEmpty ? "" : " · \(charger.typesTc)")
     }
 
     init(charger: EVChargerService.Charger) { self.charger = charger }
@@ -261,14 +258,15 @@ struct MeterMapScreen: View {
                 .padding(.bottom, 8)
             }
             .overlay(alignment: .top) {
-                VStack(spacing: 6) {
-                    layerPicker
+                VStack(spacing: 8) {
                     searchBar
+                    layerPicker
                     if !searchResults.isEmpty { searchResultsList }
                 }
-                .padding(.horizontal, 12).padding(.top, 6)
+                .environment(\.colorScheme, .light)
+                .padding(.horizontal, 12).padding(.top, 8)
             }
-            .overlay(alignment: .topTrailing) { statusPill.padding(.horizontal, 12).padding(.top, 52) }
+            .overlay(alignment: .topTrailing) { statusPill.padding(.horizontal, 12).padding(.top, 102) }
             .overlay(alignment: .center) {
                 if model.tooZoomedOut && model.layer.showsMeters {
                     Label("放大睇咪錶", systemImage: "plus.magnifyingglass")
@@ -280,14 +278,19 @@ struct MeterMapScreen: View {
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: model.tooZoomedOut)
-            .navigationTitle("泊車")
+            .navigationTitle("泊車與充電")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await model.refreshOccupancy(force: true) }
+                        Task {
+                            await model.refreshOccupancy(force: true)
+                            await model.refreshCarparks(force: true)
+                            await model.refreshEV(force: true)
+                        }
                     } label: {
                         Image(systemName: "arrow.clockwise")
+                            .foregroundStyle(Brand.hkTeal)
                     }
                     .disabled(model.isLoading)
                 }
@@ -330,20 +333,38 @@ struct MeterMapScreen: View {
     }
 
     private var layerPicker: some View {
-        Picker("顯示", selection: $layerRaw) {
+        HStack(spacing: 6) {
             ForEach(MapLayer.allCases, id: \.rawValue) { l in
-                Text(l.title).tag(l.rawValue)
+                let selected = layerRaw == l.rawValue
+                Button {
+                    layerRaw = l.rawValue
+                } label: {
+                    Text(l.title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(selected ? Brand.ivoryCard : Brand.ink)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(selected ? Brand.hkTeal : Brand.ivoryCard.opacity(0.95),
+                                    in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(
+                                selected ? Brand.hkTeal : Brand.inkBorder.opacity(0.35),
+                                lineWidth: 1.2)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
         }
-        .pickerStyle(.segmented)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .shadow(color: Brand.ink.opacity(0.08), radius: 3, x: 0, y: 1)
     }
 
     private var searchBar: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass").foregroundStyle(Brand.ink)
             TextField("搜尋地點 / 地址", text: $searchText)
                 .textFieldStyle(.plain)
+                .foregroundStyle(Brand.ink)
                 .submitLabel(.search)
                 .focused($searchFocused)
                 .onSubmit { Task { await runSearch() } }
@@ -353,12 +374,14 @@ struct MeterMapScreen: View {
                 Button {
                     searchText = ""; searchResults = []
                 } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Brand.inkMuted)
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(Brand.ivoryCard.opacity(0.96), in: Capsule())
+        .overlay(Capsule().strokeBorder(Brand.inkBorder.opacity(0.75), lineWidth: 1.3))
+        .shadow(color: Brand.ink.opacity(0.08), radius: 4, x: 0, y: 2)
     }
 
     private var searchResultsList: some View {
@@ -366,11 +389,13 @@ struct MeterMapScreen: View {
             ForEach(searchResults) { hit in
                 Button { focus(hit) } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: hit.icon).foregroundStyle(Brand.teal).frame(width: 20)
+                        Image(systemName: hit.icon).foregroundStyle(Brand.hkTeal).frame(width: 20)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(hit.name).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                            Text(hit.name).font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Brand.ink).lineLimit(1)
                             if !hit.subtitle.isEmpty {
-                                Text(hit.subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                Text(hit.subtitle).font(.caption2)
+                                    .foregroundStyle(Brand.inkMuted).lineLimit(1)
                             }
                         }
                         Spacer()
@@ -382,7 +407,12 @@ struct MeterMapScreen: View {
                 if hit.id != searchResults.last?.id { Divider() }
             }
         }
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .background(Brand.ivoryCard.opacity(0.97),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Brand.inkBorder.opacity(0.5), lineWidth: 1.2)
+        )
     }
 
     /// Search our own charger + carpark names first, then Apple's place database
@@ -431,7 +461,7 @@ struct MeterMapScreen: View {
     }
 
     private func focus(_ hit: SearchHit) {
-        if let l = hit.layer { layerRaw = l.rawValue }   // reveal the right pins
+        if let l = hit.layer, model.layer != .both { layerRaw = l.rawValue }   // reveal pins without leaving All
         model.focusRequest = MapFocus(lat: hit.coord.latitude, lng: hit.coord.longitude)
         searchResults = []
         searchText = hit.name
@@ -452,6 +482,7 @@ struct MeterMapScreen: View {
                     Image(systemName: "p.square.fill").font(.system(size: 9)).foregroundStyle(.white)
                     Text("停車場").font(.system(size: 10)).foregroundStyle(.white)
                 }
+                Text("⚡充電").font(.system(size: 10)).foregroundStyle(.white)
             }
             if model.layer == .ev {
                 Divider().frame(height: 10).overlay(.white.opacity(0.4))
@@ -952,11 +983,11 @@ final class EVPinView: MKAnnotationView {
         annotation = a
         switch a.charger.state {
         case .free:
-            label.text = "⚡\(a.charger.available)"
-            backgroundColor = UIColor(Brand.green)
+            label.text = a.charger.available.map { "⚡\($0)" } ?? "⚡"
+            backgroundColor = UIColor(Brand.hkTeal)
         case .full:
             label.text = "⚡滿"
-            backgroundColor = UIColor(Brand.red)
+            backgroundColor = UIColor(Brand.vermilion)
         case .unknown:
             label.text = "⚡"
             backgroundColor = .systemGray

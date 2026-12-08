@@ -9,12 +9,32 @@ enum Brand {
     static let red = Color(red: 0xFF / 255, green: 0x4D / 255, blue: 0x4F / 255)
     static let green = Color(red: 0x34 / 255, green: 0xC7 / 255, blue: 0x59 / 255)
 
+    // Phase 1A Hong Kong editorial cartoon palette (warm ivory, ink, vermilion, teal).
+    static let ivory = Color(red: 0xFA / 255, green: 0xF5 / 255, blue: 0xEB / 255)
+    static let ivoryCard = Color(red: 0xFF / 255, green: 0xFD / 255, blue: 0xF7 / 255)
+    static let ivoryWarm = Color(red: 0xF3 / 255, green: 0xEB / 255, blue: 0xDB / 255)
+    static let ink = Color(red: 0x15 / 255, green: 0x26 / 255, blue: 0x2E / 255)
+    static let inkNavy = Color(red: 0x14 / 255, green: 0x31 / 255, blue: 0x4A / 255)
+    static let inkMuted = Color(red: 0x52 / 255, green: 0x64 / 255, blue: 0x6E / 255)
+    static let inkBorder = Color(red: 0x1C / 255, green: 0x30 / 255, blue: 0x3A / 255)
+    static let vermilion = Color(red: 0xC9 / 255, green: 0x33 / 255, blue: 0x2B / 255)
+    static let vermilionSoft = Color(red: 0xE3 / 255, green: 0x4E / 255, blue: 0x42 / 255)
+    static let hkTeal = Color(red: 0x0F / 255, green: 0x6D / 255, blue: 0x62 / 255)
+    static let hkTealLight = Color(red: 0xE1 / 255, green: 0xF2 / 255, blue: 0xEE / 255)
+    static let harbourBlue = Color(red: 0x19 / 255, green: 0x60 / 255, blue: 0xAA / 255)
+    static let skyTop = Color(red: 0xB9 / 255, green: 0xDF / 255, blue: 0xF5 / 255)
+    static let skyBottom = Color(red: 0xE5 / 255, green: 0xF4 / 255, blue: 0xFD / 255)
+    static let sunTop = Color(red: 0xFF / 255, green: 0xE1 / 255, blue: 0x94 / 255)
+    static let sunBottom = Color(red: 0xFF / 255, green: 0xF3 / 255, blue: 0xCF / 255)
+    static let sunDisc = Color(red: 0xF5 / 255, green: 0xA4 / 255, blue: 0x1E / 255)
+    static let meterAmber = Color(red: 0xE5 / 255, green: 0x8A / 255, blue: 0x19 / 255)
+
     /// TD COLOUR_ID → SwiftUI colour (1 red, 2 amber, 3 green).
     static func journeyColour(_ id: UInt8) -> Color {
         switch id {
-        case 1: return red
-        case 2: return amber
-        case 3: return green
+        case 1: return vermilion
+        case 2: return meterAmber
+        case 3: return hkTeal
         default: return .secondary
         }
     }
@@ -46,11 +66,21 @@ enum WidgetFormat {
         return String(format: "%02d:%02d $%d", h, m, r.nextDollars)
     }
 
-    static func ageText(_ date: Date?) -> String {
+    static func ageText(_ date: Date?, now: Date = Date()) -> String {
         guard let d = date else { return "--" }
-        let mins = Int(-d.timeIntervalSinceNow / 60)
+        let mins = max(0, Int(now.timeIntervalSince(d) / 60))
         if mins < 1 { return "啱啱更新" }
         if mins < 60 { return "\(mins) 分鐘前" }
         return "\(mins / 60) 小時前"
+    }
+
+    /// Wall-clock HH:mm in Asia/Hong_Kong — truthful on frozen WidgetKit snapshots.
+    static func clockTimeText(_ date: Date?) -> String {
+        guard let date else { return "--:--" }
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.timeZone = hkTimeZone
+        df.dateFormat = "HH:mm"
+        return df.string(from: date)
     }
 }

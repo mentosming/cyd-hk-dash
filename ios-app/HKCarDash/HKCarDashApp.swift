@@ -82,6 +82,6 @@ struct RootView: View {
                 .tabItem { Label("設定", systemImage: "gearshape.fill") }
                 .tag(Router.Tab.settings)
         }
-        .tint(Brand.teal)
+        .tint(Brand.hkTeal)
     }
 }

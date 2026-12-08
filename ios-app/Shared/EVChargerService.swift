@@ -16,15 +16,41 @@ final class EVChargerService {
         var addressTc: String
         var lat: Double
         var lng: Double
-        var total: Int          // numOfCharger
-        var available: Int      // availableCharger (real-time)
+        var total: Int?         // numOfCharger (nil when missing/invalid)
+        var available: Int?     // availableCharger (nil when missing; 0 = explicitly full)
         var openingHoursCh: String
         var typesTc: String     // e.g. "中速×29、快速×2"
 
-        enum State { case free, full, unknown }
+        enum State: Equatable { case free, full, unknown }
         var state: State {
-            guard total > 0 else { return .unknown }
-            return available > 0 ? .free : .full
+            guard let available, available >= 0 else { return .unknown }
+            if let total {
+                guard total > 0 else { return .unknown }
+                return available > 0 ? .free : .full
+            }
+            return available > 0 ? .free : .unknown
+        }
+
+        /// Human-readable availability string distinguishing unknown from zero.
+        var availabilityText: String {
+            switch state {
+            case .unknown:
+                if let total, total > 0 {
+                    return "冇即時資料（共 \(total) 支）"
+                }
+                return "冇即時資料"
+            case .full:
+                if let total, total > 0 {
+                    return "可用 0 / \(total)"
+                }
+                return "已滿"
+            case .free:
+                let avail = available ?? 0
+                if let total, total > 0 {
+                    return "可用 \(avail) / \(total)"
+                }
+                return "可用 \(avail)"
+            }
         }
     }
 
@@ -77,8 +103,8 @@ final class EVChargerService {
                 nameEn: (row["carParkEName"] as? String) ?? "",
                 addressTc: (row["carParkCAddress"] as? String) ?? "",
                 lat: lat, lng: lng,
-                total: intValue(row["numOfCharger"]) ?? 0,
-                available: intValue(row["availableCharger"]) ?? 0,
+                total: nonNegativeIntValue(row["numOfCharger"]),
+                available: nonNegativeIntValue(row["availableCharger"]),
                 openingHoursCh: (row["openingHoursCh"] as? String) ?? "",
                 typesTc: typesSummary(row["chargerTotalByCombinations"])))
         }
@@ -91,7 +117,7 @@ final class EVChargerService {
         var parts: [String] = []
         for c in combos {
             let name = (c["typeCName"] as? String) ?? ""
-            let n = intValue(c["numOfCharger"]) ?? 0
+            let n = nonNegativeIntValue(c["numOfCharger"]) ?? 0
             guard n > 0 else { continue }
             let speed = name.contains("超快") ? "超快"
                 : name.contains("快速") ? "快速"
@@ -102,16 +128,35 @@ final class EVChargerService {
         return parts.joined(separator: "、")
     }
 
-    private static func intValue(_ any: Any?) -> Int? {
-        if let i = any as? Int { return i }
-        if let d = any as? Double { return Int(d) }
-        if let s = any as? String { return Int(s) }
+    /// Parses a non-negative integer count while preserving missing, null,
+    /// boolean, negative (-1 sentinel), and non-numeric values as `nil`.
+    private static func nonNegativeIntValue(_ any: Any?) -> Int? {
+        guard let any, !(any is NSNull) else { return nil }
+        if let num = any as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+            let d = num.doubleValue
+            guard d.isFinite, d >= 0 else { return nil }
+            return Int(d)
+        }
+        if let s = any as? String {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let v = Int(trimmed), v >= 0 else { return nil }
+            return v
+        }
         return nil
     }
     private static func doubleValue(_ any: Any?) -> Double? {
-        if let d = any as? Double { return d }
-        if let i = any as? Int { return Double(i) }
-        if let s = any as? String { return Double(s) }
+        guard let any, !(any is NSNull) else { return nil }
+        if let num = any as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+            let d = num.doubleValue
+            return d.isFinite ? d : nil
+        }
+        if let s = any as? String {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let d = Double(trimmed), d.isFinite else { return nil }
+            return d
+        }
         return nil
     }
 }
