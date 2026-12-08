@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HK CarDash</string>
+    <string name="widget_kmb_label">HK CarDash 九巴到站</string>
+    <string name="widget_kmb_description">顯示已選九巴車站的實時快取到站時間、最後更新及過期狀態，點按即可開啟更新。</string>
+</resources>
