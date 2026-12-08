@@ -1029,33 +1029,90 @@ struct TrafficNewsCardView: View {
 
 struct SushiroCardView: View {
     let stores: [SushiroService.Store]
+    var fetchedAt: Date? = nil
     var isCompact: Bool = false
+    var isEditing: Bool = false
     @EnvironmentObject var watcher: SushiroWatcher
     @State private var showSheet = false
 
     var body: some View {
-        Card(title: "壽司郎排隊", icon: "fork.knife",
-             trailing: isCompact ? nil : "Sushiro", isCompact: isCompact) {
-            content
+        Group {
+            if isEditing {
+                cardBody
+            } else {
+                cardBody
+                    .contentShape(Rectangle())
+                    .onTapGesture { showSheet = true }
+                    .accessibilityAction(named: Text("選擇壽司郎分店及提醒")) {
+                        showSheet = true
+                    }
+                    .accessibilityHint("點兩下揀分店或設定輪候提醒")
+            }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { showSheet = true }
         .sheet(isPresented: $showSheet) {
-            SushiroWatchView(stores: stores).environmentObject(watcher)
+            SushiroWatchView(stores: stores, fetchedAt: fetchedAt).environmentObject(watcher)
         }
     }
 
+    private var cardBody: some View {
+        VStack(alignment: .leading, spacing: isCompact ? 8 : 11) {
+            HStack(spacing: 6) {
+                Image("SushiroNigiri")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: isCompact ? 22 : 26, height: isCompact ? 22 : 26)
+                    .accessibilityHidden(true)
+                Text("壽司郎排隊")
+                    .font((isCompact ? Font.caption : Font.subheadline).weight(.bold))
+                    .foregroundStyle(Brand.hkTeal)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if !isCompact {
+                    Text(SushiroService.updatedLabel(fetchedAt: fetchedAt))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Brand.inkMuted)
+                        .lineLimit(1)
+                }
+            }
+            content
+            footer
+        }
+        .padding(isCompact ? 12 : 15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.ivoryCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Brand.inkBorder.opacity(0.85), lineWidth: 1.5)
+        )
+        .shadow(color: Brand.ink.opacity(0.06), radius: 5, x: 0, y: 2)
+    }
+
     @ViewBuilder private var content: some View {
-        if let w = watcher.watch, let s = stores.first(where: { $0.id == w.storeId }) {
+        if let w = watcher.watch {
             VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(s.name).font(.subheadline.weight(.semibold)).foregroundStyle(Brand.ink)
-                            .lineLimit(1)
-                        Text(s.isOpen ? s.area : "休息中").font(.caption2).foregroundStyle(Brand.inkMuted)
+                if let s = stores.first(where: { $0.id == w.storeId }) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(s.name).font(.subheadline.weight(.semibold)).foregroundStyle(Brand.ink)
+                                .lineLimit(1)
+                            Text(s.statusLabel).font(.caption2).foregroundStyle(Brand.inkMuted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 6)
+                        waitBadge(s.waitDisplay)
                     }
-                    Spacer(minLength: 6)
-                    waitBadge(s.waitMinutes)
+                } else {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(w.storeName).font(.subheadline.weight(.semibold)).foregroundStyle(Brand.ink)
+                                .lineLimit(1)
+                            Text(stores.isEmpty ? "暫未取得分店資料" : "暫未能取得此分店狀態")
+                                .font(.caption2).foregroundStyle(Brand.inkMuted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 6)
+                        waitBadge(.unknown)
+                    }
                 }
                 if w.isTracking {
                     Divider()
@@ -1073,42 +1130,78 @@ struct SushiroCardView: View {
                 }
             }
         } else {
-            let open = stores.filter { $0.isOpen }.sorted { $0.waitMinutes < $1.waitMinutes }
-            if stores.isEmpty {
-                Text("載入中…").font(.callout).foregroundStyle(Brand.inkMuted)
-            } else if open.isEmpty {
+            switch SushiroService.listSummary(for: stores) {
+            case .noData:
+                Text("暫未取得分店資料").font(.callout).foregroundStyle(Brand.inkMuted)
+            case .allClosed:
                 Text("暫時全部分店休息").font(.callout).foregroundStyle(Brand.inkMuted)
-            } else {
+            case .statusUnavailable:
+                Text("暫未取得營業狀態").font(.callout).foregroundStyle(Brand.inkMuted)
+            case .open(let open):
                 VStack(spacing: 7) {
                     ForEach(open.prefix(isCompact ? 2 : 3)) { s in
                         HStack {
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(s.name).font(.subheadline.weight(.medium)).foregroundStyle(Brand.ink)
                                     .lineLimit(1)
-                                if !isCompact {
+                                if !isCompact && !s.area.isEmpty {
                                     Text(s.area).font(.caption2).foregroundStyle(Brand.inkMuted)
+                                        .lineLimit(1)
                                 }
                             }
                             Spacer(minLength: 6)
-                            waitBadge(s.waitMinutes)
+                            waitBadge(s.waitDisplay)
                         }
                     }
-                    Text("撳一下揀分店 / 設定輪候提醒")
-                        .font(.caption2.weight(.medium)).foregroundStyle(Brand.hkTeal)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
     }
 
-    private func waitBadge(_ m: Int) -> some View {
-        let colour: Color = m == 0 ? Brand.hkTeal : (m < 30 ? Brand.hkTeal : (m < 60 ? Brand.meterAmber : Brand.vermilion))
-        return HStack(alignment: .firstTextBaseline, spacing: 2) {
-            Text(m == 0 ? "即座" : "\(m)")
-                .font(.title3.weight(.bold)).monospacedDigit()
-            if m > 0 { Text("分").font(.caption2) }
+    @ViewBuilder private var footer: some View {
+        if isCompact {
+            HStack(spacing: 4) {
+                Text(SushiroService.updatedLabel(fetchedAt: fetchedAt))
+                    .font(.caption2).foregroundStyle(Brand.inkMuted)
+                    .lineLimit(1)
+                if !isEditing {
+                    Spacer(minLength: 2)
+                    Text("揀分店")
+                        .font(.caption2.weight(.medium)).foregroundStyle(Brand.hkTeal)
+                        .lineLimit(1)
+                }
+            }
+        } else if !isEditing {
+            Text("撳一下揀分店 / 設定輪候提醒")
+                .font(.caption2.weight(.medium)).foregroundStyle(Brand.hkTeal)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .foregroundStyle(colour)
+    }
+
+    @ViewBuilder
+    private func waitBadge(_ display: SushiroService.WaitDisplay) -> some View {
+        switch display {
+        case .immediate:
+            Text("即座")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(Brand.hkTeal)
+        case .minutes(let m):
+            let colour: Color = m < 30 ? Brand.hkTeal : (m < 60 ? Brand.meterAmber : Brand.vermilion)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text("\(m)")
+                    .font(.title3.weight(.bold)).monospacedDigit()
+                Text("分").font(.caption2)
+            }
+            .foregroundStyle(colour)
+        case .closed:
+            Text("休息")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Brand.inkMuted)
+        case .unknown:
+            Text("未知")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Brand.inkMuted)
+        }
     }
 }
 

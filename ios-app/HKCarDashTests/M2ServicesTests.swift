@@ -235,4 +235,144 @@ final class M2ServicesTests: XCTestCase {
         XCTAssertEqual(roundTrip.etas, sample)
         XCTAssertEqual(roundTrip.at.timeIntervalSince1970, roundTripAt.timeIntervalSince1970, accuracy: 0.001)
     }
+
+    // MARK: Sushiro
+
+    func testSushiroParseWaitAndStatusEdgeCases() throws {
+        let json = """
+        [
+          {"id":1,"name":"旺角店","area":"油尖旺","storeStatus":"OPEN","wait":0,"latitude":22.31,"longitude":114.17},
+          {"id":2,"name":"佐敦店","area":"油尖旺","storeStatus":" open ","wait":" 25 ","latitude":22.30,"longitude":114.17},
+          {"id":3,"name":"缺等候店","area":"南區","storeStatus":"OPEN"},
+          {"id":4,"name":"空等候店","area":"南區","storeStatus":"OPEN","wait":null},
+          {"id":5,"name":"布林真店","area":"南區","storeStatus":"OPEN","wait":true},
+          {"id":6,"name":"布林假店","area":"南區","storeStatus":"OPEN","wait":false},
+          {"id":7,"name":"負數店","area":"南區","storeStatus":"OPEN","wait":-5},
+          {"id":8,"name":"負字串店","area":"南區","storeStatus":"OPEN","wait":"-10"},
+          {"id":9,"name":"壞字串店","area":"南區","storeStatus":"OPEN","wait":"N/A"},
+          {"id":10,"name":"小數店","area":"南區","storeStatus":"OPEN","wait":12.5},
+          {"id":11,"name":"休息零分店","area":"沙田","storeStatus":"CLOSED","wait":0},
+          {"id":12,"name":"空白狀態店","area":"沙田","storeStatus":"","wait":0},
+          {"id":13,"name":"陌生狀態店","area":"沙田","storeStatus":"MAINTENANCE","wait":10},
+          {"id":14,"name":"缺狀態店","area":"沙田","wait":0},
+          {"id":true,"name":"無效ID真","area":"沙田","storeStatus":"OPEN","wait":5},
+          {"id":null,"name":"無效ID空","area":"沙田","storeStatus":"OPEN","wait":5}
+        ]
+        """.data(using: .utf8)!
+
+        let parsed = try XCTUnwrap(SushiroService.parse(json))
+        XCTAssertEqual(parsed.count, 14)
+        let byID = Dictionary(uniqueKeysWithValues: parsed.map { ($0.id, $0) })
+
+        // OPEN + 0 -> immediate (即座)
+        let s1 = try XCTUnwrap(byID[1])
+        XCTAssertEqual(s1.operatingStatus, .open)
+        XCTAssertTrue(s1.isOpen)
+        XCTAssertEqual(s1.waitMinutes, 0)
+        XCTAssertEqual(s1.waitDisplay, .immediate)
+        XCTAssertEqual(s1.shortWaitText, "即座")
+
+        // Trimmed lowercase OPEN + valid numeric string -> minutes(25)
+        let s2 = try XCTUnwrap(byID[2])
+        XCTAssertEqual(s2.operatingStatus, .open)
+        XCTAssertEqual(s2.waitMinutes, 25)
+        XCTAssertEqual(s2.waitDisplay, .minutes(25))
+        XCTAssertEqual(s2.shortWaitText, "25分")
+
+        // Missing / null / bool / negative / invalid wait on OPEN -> nil & .unknown (never 即座)
+        for id in 3...10 {
+            let store = try XCTUnwrap(byID[id])
+            XCTAssertEqual(store.operatingStatus, .open, "id \(id)")
+            XCTAssertNil(store.waitMinutes, "id \(id) wait should be nil")
+            XCTAssertEqual(store.waitDisplay, .unknown, "id \(id) should not display 即座")
+            XCTAssertEqual(store.shortWaitText, "未知", "id \(id)")
+        }
+
+        // CLOSED + 0 -> .closed (never 即座)
+        let s11 = try XCTUnwrap(byID[11])
+        XCTAssertEqual(s11.operatingStatus, .closed)
+        XCTAssertFalse(s11.isOpen)
+        XCTAssertTrue(s11.isClosed)
+        XCTAssertNil(s11.openWaitMinutes)
+        XCTAssertEqual(s11.waitDisplay, .closed)
+        XCTAssertEqual(s11.shortWaitText, "休息")
+
+        // Empty / unfamiliar / missing status -> .unknown (never open or 即座)
+        for id in [12, 13, 14] {
+            let store = try XCTUnwrap(byID[id])
+            XCTAssertEqual(store.operatingStatus, .unknown, "id \(id)")
+            XCTAssertFalse(store.isOpen, "id \(id)")
+            XCTAssertFalse(store.isClosed, "id \(id)")
+            XCTAssertNil(store.openWaitMinutes, "id \(id)")
+            XCTAssertEqual(store.waitDisplay, .unknown, "id \(id)")
+        }
+    }
+
+    func testSushiroSortingAndListSummary() {
+        let stores: [SushiroService.Store] = [
+            .init(id: 1, name: "甲未知等候", area: "港島", status: "OPEN", waitMinutes: nil, lat: 0, lng: 0),
+            .init(id: 2, name: "乙三十分", area: "九龍", status: "OPEN", waitMinutes: 30, lat: 0, lng: 0),
+            .init(id: 3, name: "丙即座", area: "新界", status: "OPEN", waitMinutes: 0, lat: 0, lng: 0),
+            .init(id: 4, name: "丁十分", area: "九龍", status: "OPEN", waitMinutes: 10, lat: 0, lng: 0),
+            .init(id: 5, name: "戊休息", area: "新界", status: "CLOSED", waitMinutes: 0, lat: 0, lng: 0),
+            .init(id: 6, name: "己狀態未知", area: "港島", status: "PAUSED", waitMinutes: 5, lat: 0, lng: 0),
+        ]
+
+        // Known waits first (0, 10, 30), then OPEN with unknown wait; closed/unknown excluded.
+        let openOrdered = SushiroService.openStoresByWait(stores)
+        XCTAssertEqual(openOrdered.map(\.id), [3, 4, 2, 1])
+
+        // Picker order: OPEN (known waits -> unknown wait) -> unknown status -> CLOSED.
+        let pickerOrdered = SushiroService.pickerSortedStores(stores)
+        XCTAssertEqual(pickerOrdered.map(\.id), [3, 4, 2, 1, 6, 5])
+
+        // List summary states
+        XCTAssertEqual(SushiroService.listSummary(for: []), .noData)
+        XCTAssertEqual(SushiroService.listSummary(for: [stores[4]]), .allClosed)
+        XCTAssertEqual(SushiroService.listSummary(for: [stores[4], stores[5]]), .statusUnavailable)
+        XCTAssertEqual(SushiroService.listSummary(for: stores), .open(openOrdered))
+    }
+
+    func testSushiroLegacyCacheDecodingAndTimestamp() throws {
+        let suiteName = "SushiroLegacyCacheTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Legacy cache shape with non-optional waitMinutes (including historical 0 and negative).
+        let legacyJSON = """
+        [
+          {"id":1,"name":"舊快取即座","area":"九龍","status":"OPEN","waitMinutes":0,"lat":22.3,"lng":114.1},
+          {"id":2,"name":"舊快取正常","area":"九龍","status":"OPEN","waitMinutes":15,"lat":22.3,"lng":114.1},
+          {"id":3,"name":"舊快取負數","area":"九龍","status":"OPEN","waitMinutes":-3,"lat":22.3,"lng":114.1},
+          {"id":4,"name":"舊快取休息","area":"新界","status":"CLOSED","waitMinutes":0,"lat":22.3,"lng":114.1},
+          {"id":5,"name":"舊快取空狀態","area":"港島","status":"","waitMinutes":0,"lat":22.3,"lng":114.1}
+        ]
+        """.data(using: .utf8)!
+        let recordedAt = Date(timeIntervalSince1970: 1_784_264_400)
+        defaults.set(legacyJSON, forKey: "sushiroStores")
+        defaults.set(recordedAt.timeIntervalSince1970, forKey: "sushiroFetchedAt")
+
+        let svc = SushiroService(defaults: defaults)
+        XCTAssertEqual(svc.stores.count, 5)
+        XCTAssertEqual(try XCTUnwrap(svc.fetchedAt).timeIntervalSince1970,
+                       recordedAt.timeIntervalSince1970, accuracy: 0.001)
+
+        // Historical 0 on OPEN remains readable until next successful refresh.
+        XCTAssertEqual(svc.store(id: 1)?.waitMinutes, 0)
+        XCTAssertEqual(svc.store(id: 1)?.waitDisplay, .immediate)
+        XCTAssertEqual(svc.store(id: 2)?.waitMinutes, 15)
+        // Legacy negative wait is sanitized to nil.
+        XCTAssertNil(svc.store(id: 3)?.waitMinutes)
+        XCTAssertEqual(svc.store(id: 3)?.waitDisplay, .unknown)
+        // Legacy CLOSED / empty status with wait 0 never show 即座.
+        XCTAssertEqual(svc.store(id: 4)?.waitDisplay, .closed)
+        XCTAssertEqual(svc.store(id: 5)?.waitDisplay, .unknown)
+
+        // Invalid or missing fetchedAt must stay nil.
+        for badTs in [0.0, -10.0, true, "bad"] as [Any] {
+            defaults.set(badTs, forKey: "sushiroFetchedAt")
+            XCTAssertNil(SushiroService(defaults: defaults).fetchedAt)
+        }
+        XCTAssertEqual(SushiroService.updatedLabel(fetchedAt: nil), "暫未更新")
+    }
 }

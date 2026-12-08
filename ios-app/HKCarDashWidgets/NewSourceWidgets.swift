@@ -80,7 +80,7 @@ struct SushiroEntry: TimelineEntry {
 
 struct SushiroProvider: TimelineProvider {
     func placeholder(in context: Context) -> SushiroEntry {
-        .init(date: Date(), stores: [], fetchedAt: Date())
+        .init(date: Date(), stores: [], fetchedAt: nil)
     }
     func getSnapshot(in context: Context, completion: @escaping (SushiroEntry) -> Void) {
         let svc = SushiroService()
@@ -111,26 +111,71 @@ struct SushiroWidgetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Label("壽司郎排隊", systemImage: "fork.knife")
-                .font(.caption2.weight(.semibold)).foregroundStyle(Brand.teal)
-            if let w = entry.watch, let s = entry.stores.first(where: { $0.id == w.storeId }) {
-                watched(w, s)
+            HStack(spacing: 5) {
+                Image("SushiroNigiri")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: family == .systemSmall ? 18 : 22,
+                           height: family == .systemSmall ? 18 : 22)
+                    .accessibilityHidden(true)
+                Text("壽司郎排隊")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Brand.teal)
+                    .lineLimit(1)
+                if family != .systemSmall {
+                    Spacer(minLength: 4)
+                    Text(SushiroService.updatedLabel(fetchedAt: entry.fetchedAt, now: entry.date))
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            if let w = entry.watch {
+                if let s = entry.stores.first(where: { $0.id == w.storeId }) {
+                    watched(w, s)
+                } else {
+                    watchedMissing(w)
+                }
             } else {
                 leastCrowded
             }
             Spacer(minLength: 0)
+            if family == .systemSmall {
+                Text(SushiroService.updatedLabel(fetchedAt: entry.fetchedAt, now: entry.date))
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
     }
 
     @ViewBuilder private func watched(_ w: SushiroWatch, _ s: SushiroService.Store) -> some View {
         Text(s.name).font(.subheadline.weight(.semibold)).lineLimit(1)
         HStack(spacing: 4) {
-            Text(s.isOpen ? "等候" : "休息中").font(.caption2).foregroundStyle(.secondary)
-            if s.isOpen {
-                Text(s.waitMinutes == 0 ? "即座" : "\(s.waitMinutes)分")
-                    .font(.caption.weight(.bold)).foregroundStyle(waitColour(s.waitMinutes))
+            switch s.waitDisplay {
+            case .immediate, .minutes:
+                Text("等候").font(.caption2).foregroundStyle(.secondary)
+                Text(s.shortWaitText)
+                    .font(.caption.weight(.bold)).monospacedDigit()
+                    .foregroundStyle(waitColour(s.waitDisplay))
+            case .closed:
+                Text("休息中").font(.caption2).foregroundStyle(.secondary)
+            case .unknown:
+                Text(s.isOpen ? "等候未知" : "狀態未知").font(.caption2).foregroundStyle(.secondary)
             }
         }
+        trackingBlock(w)
+    }
+
+    @ViewBuilder private func watchedMissing(_ w: SushiroWatch) -> some View {
+        Text(w.storeName).font(.subheadline.weight(.semibold)).lineLimit(1)
+        Text(entry.stores.isEmpty ? "暫未取得資料" : "暫未能取得狀態")
+            .font(.caption2).foregroundStyle(.secondary)
+            .lineLimit(1)
+        trackingBlock(w)
+    }
+
+    @ViewBuilder private func trackingBlock(_ w: SushiroWatch) -> some View {
         if w.isTracking {
             Spacer(minLength: 2)
             Text("你嘅籌 \(w.myNumber)").font(.caption2).foregroundStyle(.secondary)
@@ -145,25 +190,37 @@ struct SushiroWidgetView: View {
     }
 
     @ViewBuilder private var leastCrowded: some View {
-        let open = entry.stores.filter { $0.isOpen }.sorted { $0.waitMinutes < $1.waitMinutes }
-        if open.isEmpty {
-            Text(entry.stores.isEmpty ? "開一次 App 攞排隊" : "全部分店休息")
+        switch SushiroService.listSummary(for: entry.stores) {
+        case .noData:
+            Text("暫未取得資料")
                 .font(.caption).foregroundStyle(.secondary)
-        } else {
+        case .allClosed:
+            Text("全部分店休息")
+                .font(.caption).foregroundStyle(.secondary)
+        case .statusUnavailable:
+            Text("暫未取得營業狀態")
+                .font(.caption).foregroundStyle(.secondary)
+        case .open(let open):
             ForEach(open.prefix(family == .systemSmall ? 3 : 4)) { s in
                 HStack {
                     Text(s.name).font(.caption).lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(s.waitMinutes == 0 ? "即座" : "\(s.waitMinutes)分")
+                    Text(s.shortWaitText)
                         .font(.caption.weight(.bold)).monospacedDigit()
-                        .foregroundStyle(waitColour(s.waitMinutes))
+                        .foregroundStyle(waitColour(s.waitDisplay))
                 }
             }
         }
     }
 
-    private func waitColour(_ m: Int) -> Color {
-        m == 0 ? Brand.green : (m < 30 ? Brand.teal : (m < 60 ? Brand.amber : Brand.red))
+    private func waitColour(_ display: SushiroService.WaitDisplay) -> Color {
+        switch display {
+        case .immediate: return Brand.green
+        case .minutes(let m):
+            return m < 30 ? Brand.teal : (m < 60 ? Brand.amber : Brand.red)
+        case .closed, .unknown:
+            return .secondary
+        }
     }
 }
 

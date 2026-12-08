@@ -22,6 +22,7 @@ final class CityDataStore: ObservableObject {
     @Published private(set) var nextHoliday: (daysUntil: UInt8, month: UInt8, day: UInt8, name: String)?
     @Published private(set) var trafficIncidents: [TrafficNewsService.Incident] = []
     @Published private(set) var sushiroStores: [SushiroService.Store] = []
+    @Published private(set) var sushiroFetchedAt: Date?
     @Published private(set) var astronomy: AstronomyService.Snapshot?
     @Published private(set) var lightning: LightningService.Snapshot?
 
@@ -66,6 +67,7 @@ final class CityDataStore: ObservableObject {
         hospitalBands = hospitalSvc.bands
         trafficIncidents = trafficSvc.incidents
         sushiroStores = sushiroSvc.stores
+        sushiroFetchedAt = sushiroSvc.fetchedAt
         astronomy = astroSvc.snapshot
         lightning = lightningSvc.snapshot
     }
@@ -113,8 +115,9 @@ final class CityDataStore: ObservableObject {
             trafficIncidents = trafficSvc.incidents
         }
         if kinds.contains(.sushiro) {
-            _ = await sushiroSvc.refreshIfStale()
+            _ = await sushiroSvc.refreshIfStale(force: force)
             sushiroStores = sushiroSvc.stores
+            sushiroFetchedAt = sushiroSvc.fetchedAt
         }
         if kinds.contains(.astronomy) {
             _ = await astroSvc.refreshIfStale()
