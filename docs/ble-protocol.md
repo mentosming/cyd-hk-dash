@@ -39,8 +39,10 @@ Base UUID: `9A3Fxxxx-6D2C-4C8A-9B4E-1F2E3D4C5B6A`
 | `000E`      | WifiConfig | Write(enc) | phone → ESP | WiFi provisioning (v3) |
 | `000F`      | WifiStatus | Read, Notify | ESP → phone | WiFi state + OTA progress (v3) |
 | `0010`      | DisplayConfig | Write, Read | phone → ESP | Screen orientation (v3). Payload `[ver=3, orientation]`; 0 landscape, 1 portrait, 2 landscape-180, 3 portrait-180. Board maps to its LVGL rotation (CYD panel native portrait, RGB-panel boards native landscape), persists it in NVS, and rebuilds the UI at the new dimensions. READ echoes the active value. |
+| `0011`      | WifiScan   | Read         | ESP → phone | Nearby WiFi SSIDs from action 7 (`[ver=3, ready, count, (len, utf8)...]`) |
+| `0012`      | CardParams | Write        | phone → ESP | Per-card fetch params for S3 Home mode (`[ver=3, count, (type, inst, len, utf8)...]`) |
 
-(`0007` was the v1 radar MeterMap — removed in v2.)
+(`0007` was the v1 radar MeterMap — removed in v2. Registration order in `gatt_server.cpp` keeps the 8 legacy v2 characteristics `0002, 0003, 0004, 0008, 0009, 000A, 0005, 0006` first so legacy ATT handles remain stable across upgrades; all v3 characteristics `000B–0012` are appended after `0006`.)
 
 ## App-layer pairing (QR + token)
 
@@ -262,7 +264,7 @@ Encodes a WiFi SSID + password + action. Gated by Auth token.
 | Offset | Type | Field | Notes |
 |--------|------|-------|-------|
 | 0 | u8 | ver | = 3 |
-| 1 | u8 | action | 1=store+join+NTP, 2=OTA, 3=forget, 4=join+NTP only, 5=家用 (enable autonomous data fetch, S3/PSRAM only), 6=車用 (disable) |
+| 1 | u8 | action | 1=store+join+NTP (Home mode reconfigures Home worker), 2=OTA (CYD only until S3 OTA manifests exist; S3 reports `kOtaFail` with `fail_reason=1`), 3=forget, 4=join+NTP only (Home mode syncs NTP without stopping Home WiFi), 5=家用 (S3/PSRAM only; rejected on CYD), 6=車用 (disable Home mode), 7=scan nearby WiFi |
 | 2 | u8 | ssid_len | 0..32 (0 = use stored) |
 | 3 | u8 | pass_len | 0..63 |
 | 4+ | utf8 | ssid, pass | |
@@ -274,7 +276,7 @@ Encodes a WiFi SSID + password + action. Gated by Auth token.
 | 0 | u8 | ver | = 3 |
 | 1 | u8 | state | 0 unconfigured, 1 stored, 2 joining, 3 joined, 4 auth fail, 5 AP not found, 6 IP fail, 7 NTP done (WiFi off), 8 reboot for OTA, 10 OTA ok, 11 OTA fail, 12 heap too low |
 | 2 | i8 | rssi | WiFi signal strength |
-| 3 | u8 | fail_reason | last error code |
+| 3 | u8 | fail_reason | last error code (`0`=none, `1`=OTA unsupported on this board, `2`=OTA manifest target mismatch) |
 | 4 | u32 | ip | local IP (network byte order) |
 | 8 | u8 | ota_progress | 0–100 % |
 | 9 | u8 | avail_fw_major | 0xFF = unknown |

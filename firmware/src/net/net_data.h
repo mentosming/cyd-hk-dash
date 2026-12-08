@@ -10,17 +10,31 @@
 
 namespace netdata {
 
-// Boot hook (call after ble::begin): starts the fetch task if home mode is on,
-// WiFi credentials exist, and the board has PSRAM. No-op otherwise.
+// Initialize synchronization primitives (safe to call multiple times; called
+// early from wifiota::begin() and begin()).
+void initSync();
+
+// True on boards that support Home mode (S3 / PSRAM); false on CYD.
+bool homeModeSupported();
+
+// Boot hook (call after ble::begin): loads persisted home mode, syncs with
+// wifiota ownership state, and starts the cooperative worker if home mode is
+// on, WiFi credentials exist, and the board has PSRAM. No-op otherwise.
 void begin();
 
-// Turn home mode on/off (persisted). Called from the WifiConfig BLE handler
-// (actions 5/6). Enabling starts the fetch task; disabling stops WiFi.
-void setHomeMode(bool on);
+// Turn home mode on/off (persisted on S3). Returns false if enabling is
+// unsupported on this board (CYD). Cooperative: wakes the worker so it cleans
+// up sockets/JSON before disconnecting — never uses cross-task vTaskDelete.
+bool setHomeMode(bool on);
 bool homeMode();
 
-// True while home mode is on AND the board is joined to WiFi — drives the
-// header WiFi icon on the display.
+// Wake or start the cooperative Home worker when credentials are saved,
+// changed, or forgotten, or when an NTP refresh is requested while in Home
+// mode. Safe to call from any task (BLE host, LVGL main loop, etc.).
+void notifyReconfigure(bool requestNtp = false);
+
+// True while home mode is on AND the Home worker owns an active WiFi link —
+// drives the header WiFi icon on the display.
 bool wifiConnected();
 
 }  // namespace netdata

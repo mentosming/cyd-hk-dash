@@ -16,16 +16,16 @@ extern "C" void ble_svc_gatt_changed(uint16_t start_handle, uint16_t end_handle)
 #include "../model/hk_clock.h"
 #include "../net/wifi_ota.h"
 #include "../ui/ui.h"
+#include "gatt_layout.h"
 #include "protocol.h"
 
 namespace ble {
 namespace {
 
-// Bump whenever the GATT characteristic table changes (add/move/remove) so the
-// board fires a Service Changed indication and bonded clients (iOS) drop their
-// stale attribute-handle cache and re-discover. Independent of PROTOCOL_VERSION
-// — adding a characteristic without a protocol bump still needs a re-discover.
-constexpr uint8_t GATT_LAYOUT_VERSION = 4;  // v4: + CardParams (0012) at end
+// Bump kGattLayoutVersion in gatt_layout.h whenever the GATT table changes so
+// the board fires Service Changed (0x2A05) on connect and clients with a stale
+// attribute-handle cache re-discover.
+constexpr uint8_t GATT_LAYOUT_VERSION = kGattLayoutVersion;
 
 NimBLEServer* g_server = nullptr;
 NimBLECharacteristic* g_chrCommand = nullptr;
@@ -34,10 +34,12 @@ NimBLECharacteristic* g_chrWifiStatus = nullptr;
 volatile bool g_connected = false;
 volatile bool g_subscribed = false;
 volatile bool g_authorized = false;
-// True for the whole boot after a GATT-layout change: a reconnecting bonded
-// client still holds a stale handle cache, so we fire Service Changed on connect
-// (boot-time firing reaches nobody — no client is connected yet).
+// True while a GATT-layout change has not yet been acknowledged by a client
+// connect in this boot (or across reboots before any client connects). We defer
+// persisting GATT_LAYOUT_VERSION to NVS until at least one connect fires
+// Service Changed, so an intermediate power-cycle doesn't swallow invalidation.
 bool g_gattLayoutChanged = false;
+volatile bool g_gattLayoutPersistPending = false;
 volatile uint16_t g_connHandle = 0;
 volatile bool g_kickedThisConn = false;
 volatile uint32_t g_subscribedAtMs = 0;
@@ -149,9 +151,12 @@ class ServerCB : public NimBLEServerCallbacks {
     g_authorized = false;
     g_needPairSent = false;
     appstate::with(applyLink);
-    // If the GATT table changed this boot, a bonded client reconnects with a
-    // stale handle cache → tell it to re-discover before it reads anything.
-    if (g_gattLayoutChanged) ble_svc_gatt_changed(0x0001, 0xFFFF);
+    // If the GATT table changed since the last client saw it, fire Service
+    // Changed so any client holding a stale handle cache re-discovers.
+    if (g_gattLayoutChanged) {
+      ble_svc_gatt_changed(0x0001, 0xFFFF);
+      g_gattLayoutPersistPending = true;
+    }
     log_i("BLE connected");
   }
   void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int reason) override {
@@ -455,31 +460,44 @@ void begin() {
 
   NimBLEService* svc = g_server->createService(UUID_SERVICE);
 
+  // Legacy v2 characteristics (exact 2c00b7e order — indices 0..7 in
+  // gatt_layout.h) MUST stay first so Command (0005) and Status (0006) keep
+  // their legacy ATT handles across upgrades from main (2c00b7e).
   static JourneyCB journeyCB;
-  svc->createCharacteristic(UUID_JOURNEY, kWriteProps | NIMBLE_PROPERTY::READ)
+  svc->createCharacteristic(kGattCharOrder[0], kWriteProps | NIMBLE_PROPERTY::READ)
       ->setCallbacks(&journeyCB);
 
   static TimeSyncCB timeSyncCB;
-  svc->createCharacteristic(UUID_TIMESYNC, kWriteProps)->setCallbacks(&timeSyncCB);
+  svc->createCharacteristic(kGattCharOrder[1], kWriteProps)->setCallbacks(&timeSyncCB);
 
   static MetersCB metersCB;
-  svc->createCharacteristic(UUID_METERS, kWriteProps | NIMBLE_PROPERTY::READ)
+  svc->createCharacteristic(kGattCharOrder[2], kWriteProps | NIMBLE_PROPERTY::READ)
       ->setCallbacks(&metersCB);
 
   static SlotNamesCB slotNamesCB;
-  svc->createCharacteristic(UUID_SLOTNAMES, kWriteProps)->setCallbacks(&slotNamesCB);
+  svc->createCharacteristic(kGattCharOrder[3], kWriteProps)->setCallbacks(&slotNamesCB);
 
   static FuelPricesCB fuelCB;
-  svc->createCharacteristic(UUID_FUELPRICES, kWriteProps | NIMBLE_PROPERTY::READ)
+  svc->createCharacteristic(kGattCharOrder[4], kWriteProps | NIMBLE_PROPERTY::READ)
       ->setCallbacks(&fuelCB);
 
   static AuthCB authCB;
-  svc->createCharacteristic(UUID_AUTH, kWriteProps)->setCallbacks(&authCB);
+  svc->createCharacteristic(kGattCharOrder[5], kWriteProps)->setCallbacks(&authCB);
 
-  // Protocol v3: phone-authored layout + generic widget data
+  static CommandCB commandCB;
+  g_chrCommand = svc->createCharacteristic(kGattCharOrder[6],
+                                           NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ);
+  g_chrCommand->setCallbacks(&commandCB);
+
+  static StatusCB statusCB;
+  g_chrStatus = svc->createCharacteristic(kGattCharOrder[7], NIMBLE_PROPERTY::READ);
+  g_chrStatus->setCallbacks(&statusCB);
+
+  // Protocol v3+ characteristics are ALWAYS appended AFTER UUID_STATUS so
+  // legacy ATT handles (0002..0006) never shift.
   static ScreenConfigCB screenCfgCB;
   NimBLECharacteristic* scChr =
-      svc->createCharacteristic(UUID_SCREENCFG, kWriteProps | NIMBLE_PROPERTY::READ);
+      svc->createCharacteristic(kGattCharOrder[8], kWriteProps | NIMBLE_PROPERTY::READ);
   scChr->setCallbacks(&screenCfgCB);
   {
     // Prime the READ value from the NVS-restored layout so a re-installed app
@@ -494,63 +512,48 @@ void begin() {
   }
 
   static WidgetDataCB widgetDataCB;
-  svc->createCharacteristic(UUID_WIDGETDATA, kWriteProps | NIMBLE_PROPERTY::READ)
+  svc->createCharacteristic(kGattCharOrder[9], kWriteProps | NIMBLE_PROPERTY::READ)
       ->setCallbacks(&widgetDataCB);
 
   static CardLabelsCB cardLabelsCB;
-  svc->createCharacteristic(UUID_CARDLABELS, kWriteProps)->setCallbacks(&cardLabelsCB);
+  svc->createCharacteristic(kGattCharOrder[10], kWriteProps)->setCallbacks(&cardLabelsCB);
 
   // Protocol v3 (M3): WiFi provisioning + OTA status
   static WifiConfigCB wifiConfigCB;
-  svc->createCharacteristic(UUID_WIFICONFIG, kWriteProps)->setCallbacks(&wifiConfigCB);
+  svc->createCharacteristic(kGattCharOrder[11], kWriteProps)->setCallbacks(&wifiConfigCB);
   static WifiStatusCB wifiStatusCB;
   g_chrWifiStatus = svc->createCharacteristic(
-      UUID_WIFISTATUS, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+      kGattCharOrder[12], NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
   g_chrWifiStatus->setCallbacks(&wifiStatusCB);
 
-  static CommandCB commandCB;
-  g_chrCommand = svc->createCharacteristic(UUID_COMMAND,
-                                           NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ);
-  g_chrCommand->setCallbacks(&commandCB);
-
-  static StatusCB statusCB;
-  g_chrStatus = svc->createCharacteristic(UUID_STATUS, NIMBLE_PROPERTY::READ);
-  g_chrStatus->setCallbacks(&statusCB);
-
-  // NEW characteristics go LAST so existing ones keep their ATT handles — a
-  // client with a stale GATT cache still reads Status/ScreenConfig/Auth
-  // correctly; only the genuinely-new characteristic needs re-discovery.
   // Screen orientation (portrait ⇄ landscape). READ echoes the active value.
   static DisplayConfigCB displayConfigCB;
   NimBLECharacteristic* chrDisp =
-      svc->createCharacteristic(UUID_DISPLAYCFG, kWriteProps | NIMBLE_PROPERTY::READ);
+      svc->createCharacteristic(kGattCharOrder[13], kWriteProps | NIMBLE_PROPERTY::READ);
   chrDisp->setCallbacks(&displayConfigCB);
   uint8_t dispInit[2] = {proto::kVerV3, ui::orientation()};
   chrDisp->setValue(dispInit, 2);
 
   // WiFi scan results (read). Filled by wifiota after a scan (action 7).
   static WifiScanCB wifiScanCB;
-  svc->createCharacteristic(UUID_WIFISCAN, NIMBLE_PROPERTY::READ)->setCallbacks(&wifiScanCB);
+  svc->createCharacteristic(kGattCharOrder[14], NIMBLE_PROPERTY::READ)->setCallbacks(&wifiScanCB);
 
   // CardParams (write): home-mode fetch params per card.
   static CardParamsCB cardParamsCB;
-  svc->createCharacteristic(UUID_CARDPARAMS, kWriteProps)->setCallbacks(&cardParamsCB);
+  svc->createCharacteristic(kGattCharOrder[15], kWriteProps)->setCallbacks(&cardParamsCB);
 
   svc->start();
 
-  // GATT table changed since the last firmware (we keep a stable BLE address
-  // AND bonds survive flashing, so iOS trusts its attribute-handle cache —
-  // stale handles made it read garbage Status and lose the v3
-  // characteristics entirely). Firing Service Changed (0x2A05) tells bonded
-  // clients to re-discover. Keyed on GATT_LAYOUT_VERSION in NVS (bumped whenever
-  // the characteristic table changes, independent of PROTOCOL_VERSION).
+  // Detect GATT table changes across firmware upgrades (keyed on
+  // GATT_LAYOUT_VERSION in NVS). Persist the new version in tick() only AFTER a
+  // client connects and Service Changed (0x2A05) has actually fired.
   {
     Preferences p;
-    p.begin("ble", false);
+    p.begin("ble", true);
     if (p.getUChar("gattlayout", 0) != GATT_LAYOUT_VERSION) {
-      p.putUChar("gattlayout", GATT_LAYOUT_VERSION);
-      g_gattLayoutChanged = true;  // fire Service Changed on the next connect
-      log_i("GATT table changed — Service Changed will fire on connect");
+      g_gattLayoutChanged = true;  // fire Service Changed on connect
+      log_i("GATT table changed (v%u) — Service Changed will fire on connect",
+            GATT_LAYOUT_VERSION);
     }
     p.end();
   }
@@ -582,6 +585,17 @@ void notifyCommand(uint8_t opcode) {
 }
 
 void tick() {
+  // Persist GATT_LAYOUT_VERSION from main loop once a client connect actually
+  // triggered Service Changed (avoids writing NVS from the NimBLE host task and
+  // survives reboots prior to first reconnect).
+  if (g_gattLayoutPersistPending) {
+    g_gattLayoutPersistPending = false;
+    Preferences p;
+    p.begin("ble", false);
+    p.putUChar("gattlayout", GATT_LAYOUT_VERSION);
+    p.end();
+  }
+
   // WifiStatus changed (join progress / OTA armed) — push to the app
   if (g_chrWifiStatus && wifiota::consumeDirty()) {
     uint8_t buf[12];

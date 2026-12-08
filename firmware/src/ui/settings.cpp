@@ -1,6 +1,7 @@
 // On-board 設定 overlay — 車用/家用 scenario toggle + WiFi scan/connect with an
-// on-screen keyboard. Opened by the header gear icon. Home mode + WiFi only do
-// something on the PSRAM board; on CYD the 家用 toggle is a no-op (noted in UI).
+// on-screen keyboard. Opened by the header gear icon. Home mode + autonomous
+// WiFi fetch are S3/PSRAM-only; on CYD the 家用 toggle is disabled and never
+// reports active.
 #include "settings.h"
 
 #include <Arduino.h>
@@ -22,23 +23,29 @@ lv_obj_t* g_list = nullptr;    // SSID list (nullptr until a scan lands)
 lv_obj_t* g_scanBtn = nullptr;
 
 lv_obj_t* g_pwPanel = nullptr; // password view (ssid + textarea + keyboard)
+lv_obj_t* g_pwHint = nullptr;  // inline validation hint (e.g. password > 63 UTF-8 bytes)
 lv_obj_t* g_ta = nullptr;
-char g_pickedSsid[33] = {0};
+char g_pickedSsid[wifiota::kMaxSsidBytes + 1] = {0};
 
 bool g_scanPending = false;
 uint32_t g_lastStatusMs = 0;
 
+// Every CJK character here is verified present in firmware/src/ui/fonts/font_cjk_16.c.
 const char* stateText(uint8_t st) {
   switch (st) {
-    case 0: return "未設定";
-    case 1: return "已儲存";
-    case 2: return "連接中…";
-    case 3: return "已連接";
-    case 4: return "密碼錯誤";
-    case 5: return "搵唔到網絡";
-    case 7: return "已連接";
-    case 12: return "記憶體不足";
-    default: return "—";
+    case wifiota::kUnconfigured: return "未設定";
+    case wifiota::kStored:       return "已儲存";
+    case wifiota::kJoining:      return "連接中...";
+    case wifiota::kJoined:       return "已連接";
+    case wifiota::kAuthFail:     return "密碼錯誤";
+    case wifiota::kApNotFound:   return "搵唔到網絡";
+    case wifiota::kIpFail:       return "IP 失敗";
+    case wifiota::kNtpDone:      return "對時完成";
+    case wifiota::kRebootForOta: return "重啟更新中";
+    case wifiota::kOtaOk:        return "更新完成";
+    case wifiota::kOtaFail:      return "更新失敗";
+    case wifiota::kHeapLow:      return "記憶體不足";
+    default:                     return "--";
   }
 }
 
@@ -56,18 +63,26 @@ lv_obj_t* makeButton(lv_obj_t* parent, const char* text, lv_event_cb_t cb, void*
 }
 
 void refreshMode() {
-  bool home = netdata::homeMode();
-  lv_obj_set_style_bg_color(g_modeCar, C(home ? COL_CARD : COL_ETOLL), 0);
-  lv_obj_set_style_bg_color(g_modeHome, C(home ? COL_ETOLL : COL_CARD), 0);
+  const bool homeSupported = netdata::homeModeSupported();
+  const bool home = homeSupported && netdata::homeMode();
+  if (g_modeCar) lv_obj_set_style_bg_color(g_modeCar, C(home ? COL_CARD : COL_ETOLL), 0);
+  if (g_modeHome) {
+    lv_obj_set_style_bg_color(g_modeHome, C(home ? COL_ETOLL : COL_CARD), 0);
+    if (!homeSupported) {
+      lv_obj_add_state(g_modeHome, LV_STATE_DISABLED);
+      lv_obj_set_style_opa(g_modeHome, LV_OPA_50, 0);
+    }
+  }
 }
 
 void refreshWifiState() {
   if (!g_wifiState) return;
   uint8_t s[12];
   wifiota::fillStatus(s);
-  bool creds = s[11] & 0x01;
+  const bool creds = (s[11] & 0x01) != 0;
+  const bool showNoCreds = !creds && s[1] != wifiota::kUnconfigured;
   lv_label_set_text_fmt(g_wifiState, "WiFi: %s%s", stateText(s[1]),
-                        creds ? "" : "（未設定）");
+                        showNoCreds ? " (未設定)" : "");
 }
 
 // ---- password view -------------------------------------------------------
@@ -76,6 +91,7 @@ void closePassword() {
   if (g_pwPanel) {
     lv_obj_delete(g_pwPanel);
     g_pwPanel = nullptr;
+    g_pwHint = nullptr;
     g_ta = nullptr;
   }
   if (g_main) lv_obj_remove_flag(g_main, LV_OBJ_FLAG_HIDDEN);
@@ -88,26 +104,28 @@ void onKbReady(lv_event_t* e) {
     return;
   }
   if (code != LV_EVENT_READY) return;
+
   const char* pass = g_ta ? lv_textarea_get_text(g_ta) : "";
-  uint8_t sl = strlen(g_pickedSsid);
-  uint8_t pl = strlen(pass);
-  // Build a WifiConfig payload and reuse the shared handler: action 1 =
-  // store creds + live-join test (+ NTP). Same path as the phone's WiFi setup.
-  uint8_t buf[4 + 32 + 63];
-  buf[0] = 3;   // ver
-  buf[1] = 1;   // action: store + join
-  buf[2] = sl;
-  buf[3] = pl;
-  memcpy(buf + 4, g_pickedSsid, sl);
-  memcpy(buf + 4 + sl, pass, pl);
-  wifiota::handleConfig(buf, 4 + sl + pl);
+  uint8_t buf[wifiota::kWifiConfigMaxBytes];
+  size_t payloadLen = 0;
+  // Validate exact UTF-8 byte counts (<=32B SSID, <=63B password) and buffer
+  // capacity BEFORE any copy — never overflow or silently truncate passwords.
+  if (!wifiota::buildWifiConfigPayload(/*action=*/1, g_pickedSsid, pass, buf, sizeof(buf),
+                                       payloadLen, /*requireSsid=*/true)) {
+    if (g_pwHint) {
+      lv_label_set_text(g_pwHint, "密碼太長");
+      lv_obj_set_style_text_color(g_pwHint, C(COL_RED), 0);
+    }
+    return;
+  }
+  wifiota::handleConfig(buf, payloadLen);
   closePassword();
   refreshWifiState();
 }
 
 void openPassword(const char* ssid) {
-  strncpy(g_pickedSsid, ssid, sizeof(g_pickedSsid) - 1);
-  g_pickedSsid[sizeof(g_pickedSsid) - 1] = '\0';
+  wifiota::utf8SafeCopy(g_pickedSsid, sizeof(g_pickedSsid), ssid);
+  if (!g_pickedSsid[0]) return;
   if (g_main) lv_obj_add_flag(g_main, LV_OBJ_FLAG_HIDDEN);
 
   g_pwPanel = lv_obj_create(g_ov);
@@ -121,9 +139,13 @@ void openPassword(const char* ssid) {
   lv_obj_t* name = makeLabel(g_pwPanel, &font_cjk_16, COL_TEXT, g_pickedSsid);
   lv_obj_set_pos(name, 10, 6);
 
+  g_pwHint = makeLabel(g_pwPanel, &font_cjk_16, COL_TEXT_DIM, "");
+  lv_obj_align(g_pwHint, LV_ALIGN_TOP_RIGHT, -10, 6);
+
   g_ta = lv_textarea_create(g_pwPanel);
   lv_textarea_set_one_line(g_ta, true);
   lv_textarea_set_password_mode(g_ta, true);
+  lv_textarea_set_max_length(g_ta, wifiota::kMaxPassBytes);
   lv_textarea_set_placeholder_text(g_ta, "WiFi 密碼");
   lv_obj_set_width(g_ta, SCR_W - 20);
   lv_obj_set_pos(g_ta, 10, 30);
@@ -160,10 +182,8 @@ void rebuildList(const uint8_t* buf, size_t len) {
   for (uint8_t i = 0; i < n && off < len; i++) {
     uint8_t sl = buf[off++];
     if (off + sl > len) break;
-    char ssid[33];
-    uint8_t c = sl < 32 ? sl : 32;
-    memcpy(ssid, buf + off, c);
-    ssid[c] = '\0';
+    char ssid[wifiota::kMaxSsidBytes + 1];
+    wifiota::utf8SafeCopy(ssid, sizeof(ssid), reinterpret_cast<const char*>(buf + off), sl);
     off += sl;
     if (ssid[0]) {
       lv_obj_t* b = lv_list_add_button(g_list, LV_SYMBOL_WIFI, ssid);
@@ -174,18 +194,37 @@ void rebuildList(const uint8_t* buf, size_t len) {
 }
 
 void onScanTap(lv_event_t*) {
-  wifiota::startScan();
+  if (!wifiota::startScan()) {
+    g_scanPending = false;
+    refreshWifiState();
+    return;
+  }
   g_scanPending = true;
   if (g_scanBtn) {
     lv_obj_t* l = lv_obj_get_child(g_scanBtn, 0);
-    if (l) lv_label_set_text(l, "掃描中…");
+    if (l) lv_label_set_text(l, "掃描中...");
   }
 }
 
 // ---- mode / close --------------------------------------------------------
 
-void onCar(lv_event_t*) { netdata::setHomeMode(false); refreshMode(); refreshWifiState(); }
-void onHome(lv_event_t*) { netdata::setHomeMode(true); refreshMode(); refreshWifiState(); }
+void onCar(lv_event_t*) {
+  wifiota::setHomeMode(false);
+  refreshMode();
+  refreshWifiState();
+}
+
+void onHome(lv_event_t*) {
+  if (!netdata::homeModeSupported()) {
+    refreshMode();
+    refreshWifiState();
+    return;
+  }
+  wifiota::setHomeMode(true);
+  refreshMode();
+  refreshWifiState();
+}
+
 void onClose(lv_event_t*) { settingsToggle(); }
 
 void build() {
@@ -224,10 +263,12 @@ void build() {
   lv_obj_set_style_pad_column(modeRow, 8, 0);
   g_modeCar = makeButton(modeRow, "車用 · 電話", onCar, nullptr);
   lv_obj_set_flex_grow(g_modeCar, 1);
-  g_modeHome = makeButton(modeRow, "家用 · WiFi", onHome, nullptr);
+  const char* homeLabel = netdata::homeModeSupported() ? "家用 · WiFi" : "家用 (S3)";
+  g_modeHome = makeButton(modeRow, homeLabel, netdata::homeModeSupported() ? onHome : nullptr,
+                          nullptr);
   lv_obj_set_flex_grow(g_modeHome, 1);
 
-  g_wifiState = makeLabel(g_main, &font_cjk_16, COL_TEXT_DIM, "WiFi: —");
+  g_wifiState = makeLabel(g_main, &font_cjk_16, COL_TEXT_DIM, "WiFi: --");
   g_scanBtn = makeButton(g_main, "掃描 WiFi", onScanTap, nullptr);
   lv_obj_set_width(g_scanBtn, lv_pct(100));
 
