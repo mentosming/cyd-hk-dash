@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SushiroWatchView: View {
     let stores: [SushiroService.Store]
+    var fetchedAt: Date? = nil
     @EnvironmentObject var watcher: SushiroWatcher
     @Environment(\.dismiss) private var dismiss
 
@@ -12,11 +13,12 @@ struct SushiroWatchView: View {
     @State private var threshold: Int
     @State private var notify: Bool
 
-    init(stores: [SushiroService.Store]) {
+    init(stores: [SushiroService.Store], fetchedAt: Date? = nil) {
         self.stores = stores
+        self.fetchedAt = fetchedAt
         let w = SushiroWatch.current
-        _storeId = State(initialValue: w?.storeId ?? stores.first(where: { $0.isOpen })?.id
-                         ?? stores.first?.id ?? 0)
+        let ordered = SushiroService.pickerSortedStores(stores)
+        _storeId = State(initialValue: w?.storeId ?? ordered.first?.id ?? 0)
         _trackTicket = State(initialValue: w?.isTracking ?? false)
         _myNumber = State(initialValue: (w?.myNumber ?? 0) > 0 ? String(w!.myNumber) : "")
         _threshold = State(initialValue: w?.threshold ?? 3)
@@ -24,21 +26,51 @@ struct SushiroWatchView: View {
     }
 
     private var sortedStores: [SushiroService.Store] {
-        stores.sorted { ($0.isOpen ? 0 : 1, $0.name) < ($1.isOpen ? 0 : 1, $1.name) }
+        SushiroService.pickerSortedStores(stores)
+    }
+
+    private var missingWatchedStore: SushiroWatch? {
+        guard let w = watcher.watch ?? SushiroWatch.current,
+              !stores.contains(where: { $0.id == w.storeId }) else { return nil }
+        return w
+    }
+
+    private var selectedStoreName: String? {
+        if let s = stores.first(where: { $0.id == storeId }) { return s.name }
+        if let w = missingWatchedStore, w.storeId == storeId { return w.storeName }
+        return nil
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("分店") {
-                    Picker("壽司郎分店", selection: $storeId) {
-                        ForEach(sortedStores) { s in
-                            Text("\(s.name)\(s.isOpen ? "" : "（休息）")").tag(s.id)
+                Section {
+                    if sortedStores.isEmpty && missingWatchedStore == nil {
+                        Text("暫未取得分店資料")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("壽司郎分店", selection: $storeId) {
+                            if let w = missingWatchedStore {
+                                Text("\(w.storeName)（暫未能取得狀態）").tag(w.storeId)
+                            }
+                            ForEach(sortedStores) { s in
+                                Text(pickerLabel(for: s)).tag(s.id)
+                            }
                         }
                     }
-                    if let s = stores.first(where: { $0.id == storeId }), s.isOpen {
-                        LabeledContent("預計等候", value: s.waitMinutes == 0 ? "即座" : "\(s.waitMinutes) 分鐘")
+
+                    if let s = stores.first(where: { $0.id == storeId }) {
+                        LabeledContent("營業狀態", value: statusText(for: s))
+                        if s.isOpen {
+                            LabeledContent("預計等候", value: s.detailedWaitText)
+                        }
+                    } else if let w = missingWatchedStore, w.storeId == storeId {
+                        LabeledContent("分店狀態", value: stores.isEmpty ? "暫未取得資料" : "暫未能取得此分店狀態")
                     }
+                } header: {
+                    Text("分店")
+                } footer: {
+                    Text(SushiroService.updatedLabel(fetchedAt: fetchedAt))
                 }
 
                 Section {
@@ -65,8 +97,9 @@ struct SushiroWatchView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("儲存") { save(); dismiss() }
+                        .disabled(selectedStoreName == nil)
                 }
-                if SushiroWatch.current != nil {
+                if (watcher.watch ?? SushiroWatch.current) != nil {
                     ToolbarItem(placement: .destructiveAction) {
                         Button("清除", role: .destructive) {
                             watcher.setWatch(nil); dismiss()
@@ -77,10 +110,28 @@ struct SushiroWatchView: View {
         }
     }
 
+    private func pickerLabel(for s: SushiroService.Store) -> String {
+        switch s.waitDisplay {
+        case .immediate: return "\(s.name)（即座）"
+        case .minutes(let m): return "\(s.name)（\(m)分）"
+        case .closed: return "\(s.name)（休息中）"
+        case .unknown:
+            return s.isOpen ? "\(s.name)（等候未知）" : "\(s.name)（狀態未知）"
+        }
+    }
+
+    private func statusText(for s: SushiroService.Store) -> String {
+        switch s.operatingStatus {
+        case .open: return "營業中"
+        case .closed: return "休息中"
+        case .unknown: return "狀態未知"
+        }
+    }
+
     private func save() {
-        guard let store = stores.first(where: { $0.id == storeId }) else { return }
+        guard let storeName = selectedStoreName else { return }
         let num = Int(myNumber.trimmingCharacters(in: .whitespaces)) ?? 0
-        var w = SushiroWatch(storeId: store.id, storeName: store.name,
+        var w = SushiroWatch(storeId: storeId, storeName: storeName,
                              myNumber: trackTicket ? num : 0,
                              threshold: threshold,
                              notifyEnabled: trackTicket && notify)

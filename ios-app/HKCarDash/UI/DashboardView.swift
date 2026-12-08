@@ -422,7 +422,10 @@ struct DashboardView: View {
         case .trafficNews:
             TrafficNewsCardView(incidents: city.trafficIncidents, isCompact: isCompact)
         case .sushiro:
-            SushiroCardView(stores: city.sushiroStores, isCompact: isCompact)
+            SushiroCardView(stores: city.sushiroStores,
+                            fetchedAt: city.sushiroFetchedAt,
+                            isCompact: isCompact,
+                            isEditing: isEditing)
         case .astronomy:
             AstronomyCardView(snapshot: city.astronomy, isCompact: isCompact)
         case .lightning:
