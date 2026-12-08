@@ -138,6 +138,180 @@ enum CityFormat {
         guard let idx = label.firstIndex(where: { !$0.isASCII }) else { return (label, "") }
         return (String(label[..<idx]), String(label[idx...]))
     }
+
+    /// Format a single transit ETA minute value into a concise Chinese phrase.
+    static func transitMinutesPhrase(_ minutes: UInt8) -> String {
+        switch minutes {
+        case DashProtocol.etaArriving: return "即將到達"
+        case DashProtocol.etaNoService: return "尾班已開"
+        case DashProtocol.etaNA: return "暫無資料"
+        default: return "\(minutes) 分鐘"
+        }
+    }
+}
+
+/// Truthful freshness state for transit ETAs (shared by the Today hero card
+/// and WidgetKit station-board snapshots — never fabricates live guarantees).
+struct TransitFreshness: Equatable {
+    static let staleThresholdSeconds: TimeInterval = 5 * 60
+
+    let fetchedAt: Date?
+    let isFallbackCache: Bool
+    let loadAttempted: Bool
+    let hasMissingSource: Bool
+
+    init(fetchedAt: Date?, isFallbackCache: Bool = false, loadAttempted: Bool = true,
+         hasMissingSource: Bool = false) {
+        self.fetchedAt = fetchedAt
+        self.isFallbackCache = isFallbackCache
+        self.loadAttempted = loadAttempted
+        self.hasMissingSource = hasMissingSource
+    }
+
+    func isStale(now: Date = Date()) -> Bool {
+        if isFallbackCache { return true }
+        guard let fetchedAt else { return false }
+        return now.timeIntervalSince(fetchedAt) >= Self.staleThresholdSeconds
+    }
+
+    /// Concise status text for the in-app hero card footer.
+    func appStatusText(now: Date = Date()) -> String {
+        guard let fetchedAt else {
+            return loadAttempted ? "暫無即時資料" : "載入中…"
+        }
+        let clock = WidgetFormat.clockTimeText(fetchedAt)
+        if isStale(now: now) {
+            return hasMissingSource ? "部分缺資料 · 舊資料 \(clock)" : "舊資料 · \(clock)"
+        }
+        return hasMissingSource ? "部分缺資料 · \(clock)" : "\(clock) 更新"
+    }
+
+    /// Truthful wall-clock snapshot status for WidgetKit (avoids relative "啱啱更新"
+    /// strings that become false while a widget snapshot sits on the Home Screen).
+    func widgetStatusText(now: Date = Date()) -> String {
+        guard let fetchedAt else {
+            return "暫無資料"
+        }
+        let clock = WidgetFormat.clockTimeText(fetchedAt)
+        if isStale(now: now) {
+            return hasMissingSource ? "部分缺資料 · 舊快照 \(clock)" : "舊快照 · \(clock)"
+        }
+        return hasMissingSource ? "部分缺資料 · \(clock)" : "\(clock) 更新"
+    }
+}
+
+/// Order-independent freshness aggregation across multiple widget transit routes.
+/// Always uses the oldest valid observation timestamp across live + cached sources
+/// and tracks missing routes truthfully.
+struct TransitObservationSummary: Equatable {
+    let oldestObservedAt: Date?
+    let hasFallbackCache: Bool
+    let missingCount: Int
+    let totalCount: Int
+
+    var freshness: TransitFreshness {
+        TransitFreshness(
+            fetchedAt: oldestObservedAt,
+            isFallbackCache: hasFallbackCache,
+            loadAttempted: true,
+            hasMissingSource: missingCount > 0 && oldestObservedAt != nil)
+    }
+
+    static func aggregate(
+        _ observations: [(observedAt: Date?, isFallbackCache: Bool)]
+    ) -> TransitObservationSummary {
+        var oldest: Date?
+        var anyFallback = false
+        var missing = 0
+        for obs in observations {
+            if let at = obs.observedAt {
+                oldest = oldest.map { min($0, at) } ?? at
+                if obs.isFallbackCache { anyFallback = true }
+            } else {
+                missing += 1
+            }
+        }
+        return TransitObservationSummary(
+            oldestObservedAt: oldest,
+            hasFallbackCache: anyFallback,
+            missingCount: missing,
+            totalCount: observations.count)
+    }
+}
+
+/// Absolute HK local arrival readout for WidgetKit snapshots (never freezes a
+/// relative "3 分" countdown across a 15-minute widget budget window).
+struct TransitWidgetArrival: Equatable {
+    enum Kind: Equatable {
+        case absoluteTime(Date)
+        case arriving
+        case noService
+        case scheduled
+        case unknown
+    }
+
+    let kind: Kind
+    let isElapsed: Bool
+    let text: String
+
+    /// Derives the display readout from a single route's successful observation date
+    /// and the timeline entry's actual display date.
+    static func resolve(
+        minutes: UInt8,
+        flags: UInt8 = 0,
+        observedAt: Date?,
+        displayDate: Date
+    ) -> TransitWidgetArrival {
+        switch minutes {
+        case DashProtocol.etaNA:
+            if (flags & 0x01) != 0 {
+                return TransitWidgetArrival(kind: .scheduled, isElapsed: false, text: "預定")
+            }
+            return TransitWidgetArrival(kind: .unknown, isElapsed: false, text: "—")
+        case DashProtocol.etaNoService:
+            return TransitWidgetArrival(kind: .noService, isElapsed: false, text: "尾班")
+        case DashProtocol.etaArriving:
+            guard let observedAt else {
+                return TransitWidgetArrival(kind: .unknown, isElapsed: false, text: "—")
+            }
+            let elapsed = displayDate.timeIntervalSince(observedAt) >= 120
+            return TransitWidgetArrival(
+                kind: .arriving,
+                isElapsed: elapsed,
+                text: elapsed ? "已過" : "即到")
+        default:
+            guard let observedAt else {
+                return TransitWidgetArrival(kind: .unknown, isElapsed: false, text: "—")
+            }
+            let arrivalDate = observedAt.addingTimeInterval(TimeInterval(minutes) * 60)
+            let elapsed = displayDate >= arrivalDate.addingTimeInterval(60)
+            return TransitWidgetArrival(
+                kind: .absoluteTime(arrivalDate),
+                isElapsed: elapsed,
+                text: WidgetFormat.clockTimeText(arrivalDate))
+        }
+    }
+
+    /// Computes timeline entry display dates: the immediate snapshot at `now`, plus
+    /// a stale-transition entry at `oldestObservedAt + staleThresholdSeconds` when
+    /// it falls inside the WidgetKit refresh window so the widget flips to stale on time.
+    static func timelineEntryDates(
+        now: Date,
+        freshness: TransitFreshness,
+        refreshInterval: TimeInterval
+    ) -> [Date] {
+        var dates = [now]
+        guard !freshness.isStale(now: now),
+              let oldest = freshness.fetchedAt else {
+            return dates
+        }
+        let staleAt = oldest.addingTimeInterval(TransitFreshness.staleThresholdSeconds)
+        let reloadAt = now.addingTimeInterval(refreshInterval)
+        if staleAt > now && staleAt < reloadAt {
+            dates.append(staleAt)
+        }
+        return dates
+    }
 }
 
 /// A single transit ETA readout — shared by the dashboard card and the widget
@@ -146,7 +320,7 @@ struct TransitETABadge: View {
     let minutes: UInt8
     var primary: Bool = true
 
-    private var blue: Color { Color(red: 0.36, green: 0.61, blue: 0.96) }
+    private var blue: Color { Brand.harbourBlue }
 
     var body: some View {
         let size: CGFloat = primary ? 24 : 15
@@ -154,17 +328,18 @@ struct TransitETABadge: View {
         case DashProtocol.etaNA:
             if primary {
                 Text("--").font(.system(size: size, weight: .bold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Brand.inkMuted)
             }
         case DashProtocol.etaArriving:
-            Text("即到").font(.system(size: primary ? 15 : 12)).foregroundStyle(Brand.green)
+            Text("即到").font(.system(size: primary ? 15 : 12, weight: .bold))
+                .foregroundStyle(Brand.vermilion)
         case DashProtocol.etaNoService:
-            Text("尾班").font(.caption2).foregroundStyle(.secondary)
+            Text("尾班").font(.caption2).foregroundStyle(Brand.inkMuted)
         default:
             HStack(alignment: .firstTextBaseline, spacing: 1) {
                 Text("\(minutes)").font(.system(size: size, weight: .bold, design: .rounded))
-                    .monospacedDigit().foregroundStyle(primary ? blue : .secondary)
-                if primary { Text("分").font(.caption2).foregroundStyle(.secondary) }
+                    .monospacedDigit().foregroundStyle(primary ? blue : Brand.inkMuted)
+                if primary { Text("分").font(.caption2).foregroundStyle(Brand.inkMuted) }
             }
         }
     }

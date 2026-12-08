@@ -135,74 +135,141 @@ struct WeatherSkinView: View {
     }
 }
 
-// MARK: - KMB bus-pole board
+// MARK: - Hong Kong station-board transit skin (matches Today hero style)
 
 enum TransitSkin {
-    static let poleRed = Color(red: 0xD4 / 255, green: 0x1B / 255, blue: 0x2C / 255)
-    static let poleBlue = Color(red: 0x00 / 255, green: 0x53 / 255, blue: 0xA0 / 255)
-    static let background = Color(red: 0xF4 / 255, green: 0xF2 / 255, blue: 0xEC / 255)  // off-white sign
+    static let poleRed = Brand.vermilion
+    static let poleBlue = Brand.inkNavy
+    static let background = Brand.ivory
 }
 
 struct TransitSkinView: View {
-    let lines: [(label: String, etas: TransitService.ETAs?)]
+    let lines: [TransitWidgetLine]
     let configured: Bool
     let family: WidgetFamily
+    var freshness: TransitFreshness = TransitFreshness(fetchedAt: nil, isFallbackCache: false, loadAttempted: true)
+    var entryDate: Date = Date()
 
-    private var rowCount: Int { family == .systemSmall ? 2 : 4 }
+    private var rowCount: Int { family == .systemSmall ? 2 : 3 }
 
     var body: some View {
-        if !configured {
-            VStack(spacing: 4) {
-                Image(systemName: "bus.fill").font(.title2).foregroundStyle(TransitSkin.poleRed)
-                Text("喺 App 揀一個到站收藏").font(.caption)
-                    .foregroundStyle(.black.opacity(0.6)).multilineTextAlignment(.center)
+        if !configured || lines.isEmpty {
+            VStack(spacing: 6) {
+                Image("ArrivalBus")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 36)
+                    .accessibilityHidden(true)
+                Text("喺 App 揀一個到站收藏")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Brand.inkMuted)
+                    .multilineTextAlignment(.center)
             }
         } else {
-            VStack(spacing: 0) {
-                HStack {
-                    Text("九巴 KMB").font(.caption2.weight(.heavy))
-                        .foregroundStyle(TransitSkin.poleRed)
-                    Spacer()
-                    Text("分鐘 min").font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(TransitSkin.poleRed, in: RoundedRectangle(cornerRadius: 3))
+            let isStale = freshness.isStale(now: entryDate)
+            VStack(spacing: 4) {
+                HStack(spacing: 5) {
+                    Text("到站站牌")
+                        .font(.caption2.weight(.heavy))
+                        .foregroundStyle(Brand.vermilion)
+                    Spacer(minLength: 2)
+                    Image("ArrivalBus")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(height: family == .systemSmall ? 18 : 22)
+                        .accessibilityHidden(true)
+                    Text("預計到站")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Brand.ivoryCard)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Brand.vermilion, in: RoundedRectangle(cornerRadius: 4))
                 }
-                .padding(.bottom, 3)
-                ForEach(Array(lines.prefix(rowCount).enumerated()), id: \.offset) { _, line in
+
+                ForEach(Array(lines.prefix(rowCount).enumerated()), id: \.offset) { idx, line in
+                    if idx > 0 {
+                        Divider().overlay(Brand.ink.opacity(0.14))
+                    }
                     let s = CityFormat.transitSplitLabel(line.label)
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    let arrival = TransitWidgetArrival.resolve(
+                        minutes: line.etas?.minutes.first ?? DashProtocol.etaNA,
+                        flags: line.etas?.flags ?? 0,
+                        observedAt: line.observedAt,
+                        displayDate: entryDate)
+                    HStack(alignment: .center, spacing: 6) {
                         Text(s.route.isEmpty ? line.label : s.route)
-                            .font(.system(size: family == .systemSmall ? 20 : 24,
+                            .font(.system(size: family == .systemSmall ? 14 : 17,
                                           weight: .heavy, design: .rounded))
-                            .foregroundStyle(.black).lineLimit(1)
+                            .foregroundStyle(Brand.ivoryCard)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Brand.vermilion, in: RoundedRectangle(cornerRadius: 5))
                         if !s.dest.isEmpty {
-                            Text(s.dest).font(.system(size: 11))
-                                .foregroundStyle(.black.opacity(0.55)).lineLimit(1)
+                            Text(s.dest)
+                                .font(.system(size: family == .systemSmall ? 10 : 12, weight: .semibold))
+                                .foregroundStyle(Brand.ink)
+                                .lineLimit(1)
                         }
                         Spacer(minLength: 2)
-                        mins(line.etas?.minutes.first ?? DashProtocol.etaNA)
+                        arrivalView(arrival)
                     }
                     .frame(maxWidth: .infinity)
-                    Divider().overlay(.black.opacity(0.12))
                 }
+
                 Spacer(minLength: 0)
+
+                // Truthful last successful refresh / stale snapshot bar
+                HStack(spacing: 4) {
+                    if family != .systemSmall, let nextText = secondArrivalLabel {
+                        Text(nextText)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Brand.ivoryCard)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 2)
+                    Text(freshness.widgetStatusText(now: entryDate))
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(isStale || freshness.hasMissingSource
+                                         ? Brand.sunTop : Brand.ivoryCard.opacity(0.9))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+                .background(Brand.inkNavy, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
         }
     }
 
-    @ViewBuilder private func mins(_ m: UInt8) -> some View {
-        let big = family == .systemSmall ? CGFloat(20) : 26
-        switch m {
-        case DashProtocol.etaNA:
-            Text("—").font(.system(size: big, weight: .heavy, design: .rounded))
-                .foregroundStyle(.black.opacity(0.3))
-        case DashProtocol.etaArriving:
-            Text("即到").font(.system(size: 15, weight: .bold)).foregroundStyle(TransitSkin.poleRed)
-        case DashProtocol.etaNoService:
-            Text("尾班").font(.caption).foregroundStyle(.black.opacity(0.5))
-        default:
-            Text("\(m)").font(.system(size: big, weight: .heavy, design: .rounded))
-                .monospacedDigit().foregroundStyle(TransitSkin.poleBlue)
+    private var secondArrivalLabel: String? {
+        guard let first = lines.first,
+              let mins = first.etas?.minutes, mins.count > 1 else { return nil }
+        let second = TransitWidgetArrival.resolve(
+            minutes: mins[1],
+            flags: first.etas?.flags ?? 0,
+            observedAt: first.observedAt,
+            displayDate: entryDate)
+        switch second.kind {
+        case .absoluteTime, .arriving:
+            return "下一班 \(second.text)"
+        case .noService, .scheduled, .unknown:
+            return nil
         }
+    }
+
+    private func arrivalView(_ arrival: TransitWidgetArrival) -> some View {
+        let size: CGFloat = family == .systemSmall ? 15 : 19
+        let colour: Color
+        switch arrival.kind {
+        case .arriving:
+            colour = arrival.isElapsed ? Brand.inkMuted : Brand.vermilion
+        case .absoluteTime:
+            colour = arrival.isElapsed ? Brand.inkMuted : Brand.ink
+        case .noService, .scheduled, .unknown:
+            colour = Brand.inkMuted
+        }
+        return Text(arrival.text)
+            .font(.system(size: size, weight: .heavy, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(colour)
+            .lineLimit(1)
     }
 }

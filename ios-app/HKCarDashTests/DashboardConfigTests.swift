@@ -113,4 +113,265 @@ final class DashboardConfigTests: XCTestCase {
         XCTAssertEqual(CityFormat.fxRateText(78394), "7.8394")
         XCTAssertEqual(CityFormat.fxRateText(nil), "--")
     }
+
+    // MARK: Phase 1A — legacy layout encode/decode, move/resize identity, freshness
+
+    func testLegacyLayoutDecodeWithoutWidthPreservesIdentityAndParams() throws {
+        let transitID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+        let carparkID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+        let legacyJSON = """
+        {
+          "cards": [
+            {
+              "id": "\(transitID.uuidString)",
+              "kind": "transit",
+              "params": {"op": "kmb", "route": "1A", "stop": "STOP01", "dir": "O"},
+              "label": "1A往尖沙咀碼頭"
+            },
+            {
+              "id": "\(carparkID.uuidString)",
+              "kind": "carpark",
+              "params": {"parkId": "42"},
+              "label": "海港停車場"
+            },
+            {
+              "id": "99999999-8888-7777-6666-555555555555",
+              "kind": "weather",
+              "params": {},
+              "label": ""
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(DashboardConfig.self, from: legacyJSON)
+        XCTAssertEqual(decoded.cards.count, 3)
+
+        let transit = decoded.cards[0]
+        XCTAssertEqual(transit.id, transitID)
+        XCTAssertEqual(transit.favoriteKey, "transit#\(transitID.uuidString)")
+        XCTAssertEqual(transit.params["route"], "1A")
+        XCTAssertEqual(transit.label, "1A往尖沙咀碼頭")
+        XCTAssertNil(transit.width)
+        XCTAssertEqual(transit.effectiveWidth, .wide)
+
+        let carpark = decoded.cards[1]
+        XCTAssertEqual(carpark.id, carparkID)
+        XCTAssertEqual(carpark.favoriteKey, "carpark#\(carparkID.uuidString)")
+        XCTAssertNil(carpark.width)
+        XCTAssertEqual(carpark.effectiveWidth, .compact)
+
+        // Unknown future width strings must degrade to nil instead of breaking decode
+        let unknownWidthJSON = """
+        {"cards":[{"id":"\(carparkID.uuidString)","kind":"weather","params":{},"label":"","width":"ultraWide"}]}
+        """.data(using: .utf8)!
+        let degraded = try JSONDecoder().decode(DashboardConfig.self, from: unknownWidthJSON)
+        XCTAssertNil(degraded.cards.first?.width)
+        XCTAssertEqual(degraded.cards.first?.effectiveWidth, .compact)
+    }
+
+    func testWidthPreferenceEncodeDecodeRoundTrip() throws {
+        let cardID = UUID()
+        var cfg = DashboardConfig(cards: [
+            DashCard(id: cardID, kind: .weather, width: .wide),
+            DashCard(kind: .toll, width: .compact),
+            DashCard(kind: .sushiro), // width == nil
+        ])
+        cfg.save()
+
+        let loaded = try XCTUnwrap(DashboardConfig.load())
+        XCTAssertEqual(loaded.cards.count, 3)
+        XCTAssertEqual(loaded.cards[0].id, cardID)
+        XCTAssertEqual(loaded.cards[0].width, .wide)
+        XCTAssertEqual(loaded.cards[1].width, .compact)
+        XCTAssertNil(loaded.cards[2].width)
+        XCTAssertEqual(loaded.cards[2].effectiveWidth, .wide)
+    }
+
+    func testMoveAndResizePreserveCardIdentityAndFavoriteKey() {
+        let transitID = UUID()
+        let weatherID = UUID()
+        let carparkID = UUID()
+        var cfg = DashboardConfig(cards: [
+            DashCard(id: transitID, kind: .transit,
+                     params: ["op": "kmb", "route": "1A", "stop": "S1", "dir": "O"],
+                     label: "1A往尖沙咀碼頭"),
+            DashCard(id: weatherID, kind: .weather),
+            DashCard(id: carparkID, kind: .carpark, params: ["parkId": "99"], label: "海港停車場"),
+        ])
+        let origTransitKey = cfg.cards[0].favoriteKey
+        let origCarparkKey = cfg.cards[2].favoriteKey
+
+        // Resize weather (compact -> wide) and transit (wide -> compact)
+        XCTAssertTrue(cfg.toggleWidth(forCardID: weatherID))
+        XCTAssertTrue(cfg.toggleWidth(forCardID: transitID))
+        XCTAssertEqual(cfg.cards[0].id, transitID)
+        XCTAssertEqual(cfg.cards[0].favoriteKey, origTransitKey)
+        XCTAssertEqual(cfg.cards[0].width, .compact)
+        XCTAssertEqual(cfg.cards[1].width, .wide)
+
+        // Drag reorder: move carpark to transit's slot
+        XCTAssertTrue(cfg.moveCard(fromID: carparkID, toID: transitID))
+        XCTAssertEqual(cfg.cards.map(\.id), [carparkID, transitID, weatherID])
+        XCTAssertEqual(cfg.cards[0].favoriteKey, origCarparkKey)
+        XCTAssertEqual(cfg.cards[0].params["parkId"], "99")
+        XCTAssertEqual(cfg.cards[1].favoriteKey, origTransitKey)
+        XCTAssertEqual(cfg.cards[1].params["route"], "1A")
+
+        // Accessible step move: shift transit down by +1
+        XCTAssertTrue(cfg.moveCard(id: transitID, by: 1))
+        XCTAssertEqual(cfg.cards.map(\.id), [carparkID, weatherID, transitID])
+        XCTAssertEqual(cfg.card(favoriteKey: origTransitKey)?.id, transitID)
+        XCTAssertEqual(cfg.card(favoriteKey: origCarparkKey)?.id, carparkID)
+    }
+
+    func testTwoColumnGridRowPacking() {
+        let a = DashCard(kind: .transit)                  // wide
+        let b = DashCard(kind: .weather)                  // compact
+        let c = DashCard(kind: .carpark)                  // compact
+        let d = DashCard(kind: .toll)                     // wide
+        let e = DashCard(kind: .aqhi)                     // compact (trailing single)
+        let rows = DashboardGridRow.pack([a, b, c, d, e])
+        XCTAssertEqual(rows, [
+            .full(a),
+            .pair(b, c),
+            .full(d),
+            .pair(e, nil),
+        ])
+    }
+
+    func testTransitFreshnessLabelsTruthfulAndStale() {
+        let base = ISO8601DateFormatter().date(from: "2026-07-17T14:32:00+08:00")!
+        let fresh = TransitFreshness(fetchedAt: base, isFallbackCache: false, loadAttempted: true)
+        XCTAssertFalse(fresh.isStale(now: base.addingTimeInterval(60)))
+        XCTAssertEqual(fresh.widgetStatusText(now: base.addingTimeInterval(60)), "14:32 更新")
+
+        // Aged beyond 5 minutes becomes stale truthfully
+        XCTAssertTrue(fresh.isStale(now: base.addingTimeInterval(6 * 60)))
+        XCTAssertEqual(fresh.widgetStatusText(now: base.addingTimeInterval(6 * 60)), "舊快照 · 14:32")
+
+        // Fallback cache is immediately flagged stale even if recent
+        let fallback = TransitFreshness(fetchedAt: base, isFallbackCache: true, loadAttempted: true)
+        XCTAssertTrue(fallback.isStale(now: base.addingTimeInterval(10)))
+        XCTAssertEqual(fallback.appStatusText(now: base.addingTimeInterval(10)), "舊資料 · 14:32")
+
+        // No data after fetch attempt
+        let noData = TransitFreshness(fetchedAt: nil, isFallbackCache: false, loadAttempted: true)
+        XCTAssertEqual(noData.appStatusText(now: base), "暫無即時資料")
+        XCTAssertEqual(noData.widgetStatusText(now: base), "暫無資料")
+    }
+
+    func testTransitWidgetAbsoluteArrivalElapsedAndStaleTransition() {
+        let observed = ISO8601DateFormatter().date(from: "2026-07-17T14:32:00+08:00")!
+
+        // 3 min observed at 14:32 -> absolute HK local arrival "14:35", not elapsed at 14:32
+        let fresh = TransitWidgetArrival.resolve(
+            minutes: 3, observedAt: observed, displayDate: observed)
+        XCTAssertEqual(fresh.text, "14:35")
+        XCTAssertFalse(fresh.isElapsed)
+
+        // At stale transition (14:37, 5 min later), 14:35 has elapsed while keeping truthful time
+        let staleDisplay = observed.addingTimeInterval(5 * 60)
+        let elapsed = TransitWidgetArrival.resolve(
+            minutes: 3, observedAt: observed, displayDate: staleDisplay)
+        XCTAssertEqual(elapsed.text, "14:35")
+        XCTAssertTrue(elapsed.isElapsed)
+
+        // Arriving sentinel: "即到" while fresh, flips to "已過" once elapsed
+        let arrivingFresh = TransitWidgetArrival.resolve(
+            minutes: DashProtocol.etaArriving, observedAt: observed,
+            displayDate: observed.addingTimeInterval(30))
+        XCTAssertEqual(arrivingFresh.kind, .arriving)
+        XCTAssertEqual(arrivingFresh.text, "即到")
+        XCTAssertFalse(arrivingFresh.isElapsed)
+
+        let arrivingElapsed = TransitWidgetArrival.resolve(
+            minutes: DashProtocol.etaArriving, observedAt: observed,
+            displayDate: observed.addingTimeInterval(180))
+        XCTAssertEqual(arrivingElapsed.kind, .arriving)
+        XCTAssertEqual(arrivingElapsed.text, "已過")
+        XCTAssertTrue(arrivingElapsed.isElapsed)
+
+        // Preserve unknown, timetable-only scheduled, and no-service semantics
+        XCTAssertEqual(
+            TransitWidgetArrival.resolve(minutes: DashProtocol.etaNA, flags: 0,
+                                         observedAt: observed, displayDate: observed).text,
+            "—")
+        XCTAssertEqual(
+            TransitWidgetArrival.resolve(minutes: DashProtocol.etaNA, flags: 0x01,
+                                         observedAt: observed, displayDate: observed).text,
+            "預定")
+        XCTAssertEqual(
+            TransitWidgetArrival.resolve(minutes: DashProtocol.etaNoService,
+                                         observedAt: observed, displayDate: observed).text,
+            "尾班")
+        XCTAssertEqual(
+            TransitWidgetArrival.resolve(minutes: 4, observedAt: nil, displayDate: observed).text,
+            "—")
+
+        // Timeline builder emits both immediate and stale-transition entry dates inside 15m budget
+        let freshness = TransitFreshness(fetchedAt: observed, isFallbackCache: false, loadAttempted: true)
+        let dates = TransitWidgetArrival.timelineEntryDates(
+            now: observed, freshness: freshness, refreshInterval: 15 * 60)
+        XCTAssertEqual(dates.count, 2)
+        XCTAssertEqual(dates[0], observed)
+        XCTAssertEqual(dates[1], observed.addingTimeInterval(TransitFreshness.staleThresholdSeconds))
+        XCTAssertFalse(freshness.isStale(now: dates[0]))
+        XCTAssertTrue(freshness.isStale(now: dates[1]))
+        XCTAssertEqual(freshness.widgetStatusText(now: dates[0]), "14:32 更新")
+        XCTAssertEqual(freshness.widgetStatusText(now: dates[1]), "舊快照 · 14:32")
+
+        // Already-stale fallback cache emits only the single immediate entry
+        let staleFreshness = TransitFreshness(fetchedAt: observed, isFallbackCache: true, loadAttempted: true)
+        let staleDates = TransitWidgetArrival.timelineEntryDates(
+            now: observed, freshness: staleFreshness, refreshInterval: 15 * 60)
+        XCTAssertEqual(staleDates, [observed])
+    }
+
+    func testMultiRouteObservationAggregationOrderIndependentAndMissingTruthful() {
+        let olderCache = ISO8601DateFormatter().date(from: "2026-07-17T14:15:00+08:00")!
+        let liveNow = ISO8601DateFormatter().date(from: "2026-07-17T14:32:00+08:00")!
+
+        // Order A: cached then live -> must still report oldest valid (14:15) + fallback stale
+        let cachedFirst = TransitObservationSummary.aggregate([
+            (observedAt: olderCache, isFallbackCache: true),
+            (observedAt: liveNow, isFallbackCache: false),
+        ])
+        // Order B: live then cached -> identical aggregate
+        let liveFirst = TransitObservationSummary.aggregate([
+            (observedAt: liveNow, isFallbackCache: false),
+            (observedAt: olderCache, isFallbackCache: true),
+        ])
+        XCTAssertEqual(cachedFirst, liveFirst)
+        XCTAssertEqual(cachedFirst.oldestObservedAt, olderCache)
+        XCTAssertTrue(cachedFirst.hasFallbackCache)
+        XCTAssertEqual(cachedFirst.missingCount, 0)
+        XCTAssertEqual(cachedFirst.freshness.widgetStatusText(now: liveNow), "舊快照 · 14:15")
+
+        // Partial missing source: keeps valid timestamp AND indicates partial missing truthfully
+        let partialA = TransitObservationSummary.aggregate([
+            (observedAt: liveNow, isFallbackCache: false),
+            (observedAt: nil, isFallbackCache: false),
+        ])
+        let partialB = TransitObservationSummary.aggregate([
+            (observedAt: nil, isFallbackCache: false),
+            (observedAt: liveNow, isFallbackCache: false),
+        ])
+        XCTAssertEqual(partialA, partialB)
+        XCTAssertEqual(partialA.oldestObservedAt, liveNow)
+        XCTAssertEqual(partialA.missingCount, 1)
+        XCTAssertTrue(partialA.freshness.hasMissingSource)
+        XCTAssertEqual(partialA.freshness.widgetStatusText(now: liveNow), "部分缺資料 · 14:32")
+        XCTAssertEqual(partialA.freshness.widgetStatusText(now: liveNow.addingTimeInterval(6 * 60)),
+                       "部分缺資料 · 舊快照 14:32")
+
+        // All sources missing -> "暫無資料"
+        let allMissing = TransitObservationSummary.aggregate([
+            (observedAt: nil, isFallbackCache: false),
+            (observedAt: nil, isFallbackCache: false),
+        ])
+        XCTAssertNil(allMissing.oldestObservedAt)
+        XCTAssertEqual(allMissing.missingCount, 2)
+        XCTAssertEqual(allMissing.freshness.widgetStatusText(now: liveNow), "暫無資料")
+    }
 }

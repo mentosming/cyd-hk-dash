@@ -4,6 +4,7 @@
 // (TransitPickerView / CarparkPickerView) and inlines the trivial hospital/tide
 // pickers. Every change saves to DashboardConfig immediately.
 import SwiftUI
+import WidgetKit
 
 struct DashboardEditorView: View {
     @EnvironmentObject var coordinator: DashCoordinator
@@ -24,7 +25,7 @@ struct DashboardEditorView: View {
                         config.cards.remove(atOffsets: idx); commit()
                     }
                 } footer: {
-                    Text("拖動排序、向左掃刪除。呢啲卡片喺「今日」首頁顯示，同顯示屏版面獨立。")
+                    Text("單欄清單編排：拖動排序、點半寬／全寬調大細、向左掃刪除。同顯示屏版面獨立。")
                 }
 
                 Section {
@@ -61,6 +62,14 @@ struct DashboardEditorView: View {
     @ViewBuilder
     private func row(_ card: DashCard) -> some View {
         let idx = config.cards.firstIndex { $0.id == card.id }
+        HStack(spacing: 8) {
+            rowContent(card, idx: idx)
+            widthToggleButton(card)
+        }
+    }
+
+    @ViewBuilder
+    private func rowContent(_ card: DashCard, idx: Int?) -> some View {
         switch card.kind {
         case .transit:
             NavigationLink {
@@ -94,7 +103,23 @@ struct DashboardEditorView: View {
             tideRow(card, idx: idx)
         default:
             Label(card.kind.displayName, systemImage: card.kind.systemIcon)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func widthToggleButton(_ card: DashCard) -> some View {
+        Button {
+            if config.toggleWidth(forCardID: card.id) { commit() }
+        } label: {
+            Text(card.effectiveWidth.displayName)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(card.effectiveWidth == .wide ? .white : Brand.ink)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(card.effectiveWidth == .wide ? Brand.hkTeal : Brand.ivoryWarm,
+                            in: Capsule())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("切換\(card.kind.displayName)闊度，目前\(card.effectiveWidth.displayName)")
     }
 
     private func personalizedLabel(_ card: DashCard) -> some View {
@@ -144,7 +169,10 @@ struct DashboardEditorView: View {
         commit()
     }
 
-    private func commit() { config.save() }
+    private func commit() {
+        config.save()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
 }
 
 // MARK: - multi-line transit editor (a card holds several routes/modes)

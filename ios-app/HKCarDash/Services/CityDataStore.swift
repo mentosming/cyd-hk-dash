@@ -30,6 +30,9 @@ final class CityDataStore: ObservableObject {
     @Published private(set) var tideByStation: [String: [TideService.Event]] = [:]
     @Published private(set) var carparkVacancy: [String: CarparkService.Vacancy] = [:]
     @Published private(set) var transitETAs: [String: TransitService.ETAs] = [:]
+    @Published private(set) var transitFetchedAt: [String: Date] = [:]
+    @Published private(set) var transitFallbackCache: Set<String> = []
+    @Published private(set) var transitLoadAttempted: Set<String> = []
 
     @Published private(set) var isRefreshing = false
     @Published private(set) var lastRefresh: Date?
@@ -149,11 +152,24 @@ final class CityDataStore: ObservableObject {
         for card in config.cards(of: .transit) {
             for line in card.transitLines {
                 let k = line.etaKey
+                if transitETAs[k] == nil, let cached = TransitService.cachedETAs(params: line.params) {
+                    transitETAs[k] = cached.etas
+                    transitFetchedAt[k] = cached.at
+                    transitFallbackCache.insert(k)
+                }
                 let due = force || -(transitLast[k] ?? .distantPast).timeIntervalSinceNow > 60
                 guard due else { continue }
+                transitLoadAttempted.insert(k)
                 if let etas = await transitSvc.fetchAndCache(params: line.params) {
+                    let now = Date()
                     transitETAs[k] = etas
-                    transitLast[k] = Date()
+                    transitFetchedAt[k] = now
+                    transitFallbackCache.remove(k)
+                    transitLast[k] = now
+                } else if let cached = TransitService.cachedETAs(params: line.params) {
+                    transitETAs[k] = cached.etas
+                    transitFetchedAt[k] = cached.at
+                    transitFallbackCache.insert(k)
                 }
             }
         }
@@ -164,4 +180,11 @@ final class CityDataStore: ObservableObject {
     func carparkInfo(id: String) -> CarparkService.Info? { carparkSvc.info(for: id) }
     func hospitalBand(for name: String) -> UInt8 { hospitalBands[name] ?? 0 }
     func tideEvents(station: String) -> [TideService.Event] { tideByStation[station] ?? [] }
+
+    func transitFreshness(for key: String) -> TransitFreshness {
+        TransitFreshness(
+            fetchedAt: transitFetchedAt[key],
+            isFallbackCache: transitFallbackCache.contains(key),
+            loadAttempted: transitLoadAttempted.contains(key))
+    }
 }

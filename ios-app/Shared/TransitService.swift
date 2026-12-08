@@ -21,20 +21,27 @@ final class TransitService {
         params.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&")
     }
 
-    static func cachedETAs(params: [String: String]) -> (etas: ETAs, at: Date)? {
+    static func cachedETAs(params: [String: String],
+                           defaults: UserDefaults = AppGroup.defaults) -> (etas: ETAs, at: Date)? {
         let k = "transitEta_\(key(for: params))"
-        guard let data = AppGroup.defaults.data(forKey: k),
-              let etas = try? JSONDecoder().decode(ETAs.self, from: data) else { return nil }
-        let at = AppGroup.defaults.double(forKey: "\(k)_at")
-        return (etas, at > 0 ? Date(timeIntervalSince1970: at) : Date())
+        guard let data = defaults.data(forKey: k),
+              let etas = try? JSONDecoder().decode(ETAs.self, from: data),
+              let raw = defaults.object(forKey: "\(k)_at") as? NSNumber,
+              CFGetTypeID(raw) != CFBooleanGetTypeID() else { return nil }
+        let at = raw.doubleValue
+        guard at.isFinite, at > 0 else { return nil }
+        return (etas, Date(timeIntervalSince1970: at))
     }
 
-    private static func writeCache(_ etas: ETAs, params: [String: String]) {
+    static func writeCache(_ etas: ETAs, params: [String: String],
+                           at: Date = Date(),
+                           defaults: UserDefaults = AppGroup.defaults) {
         let k = "transitEta_\(key(for: params))"
-        if let data = try? JSONEncoder().encode(etas) {
-            AppGroup.defaults.set(data, forKey: k)
-            AppGroup.defaults.set(Date().timeIntervalSince1970, forKey: "\(k)_at")
-        }
+        let ts = at.timeIntervalSince1970
+        guard ts.isFinite, ts > 0,
+              let data = try? JSONEncoder().encode(etas) else { return }
+        defaults.set(data, forKey: k)
+        defaults.set(ts, forKey: "\(k)_at")
     }
 
     /// Live fetch that also writes the last-good cache on success.

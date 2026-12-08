@@ -79,6 +79,32 @@ enum DashKind: String, Codable, CaseIterable, Identifiable {
     /// Kinds offered in the card picker (all of them — beach has no feed and
     /// isn't a phone kind at all).
     static var addable: [DashKind] { allCases }
+
+    /// Default column span in the two-column Today dashboard when the card has
+    /// no explicit user width preference (including legacy saved layouts).
+    var defaultWidth: DashCardWidth {
+        switch self {
+        case .weather, .carpark, .aqhi, .meters, .holiday, .hsi, .hospital, .tide, .lightning:
+            return .compact
+        case .transit, .toll, .harbour, .routes, .fuel, .trafficNews, .sushiro, .astronomy, .fx:
+            return .wide
+        }
+    }
+}
+
+/// Persistent width preference for a phone dashboard card in the 2-column grid.
+enum DashCardWidth: String, Codable, CaseIterable, Equatable {
+    case compact   // 1 column (half width)
+    case wide      // 2 columns (full width)
+
+    var displayName: String {
+        switch self {
+        case .compact: return "半寬"
+        case .wide: return "全寬"
+        }
+    }
+
+    var toggled: DashCardWidth { self == .compact ? .wide : .compact }
 }
 
 /// One transit line inside a transit card (a bus route+stop or an MTR station).
@@ -102,6 +128,45 @@ struct DashCard: Codable, Equatable, Identifiable {
     var params: [String: String] = [:]
     /// Display label (bus route+dest, carpark name, hospital short name, …).
     var label: String = ""
+    /// Optional backward-compatible width override. Nil resolves via `kind.defaultWidth`.
+    var width: DashCardWidth? = nil
+
+    var effectiveWidth: DashCardWidth { width ?? kind.defaultWidth }
+
+    init(id: UUID = UUID(), kind: DashKind, params: [String: String] = [:],
+         label: String = "", width: DashCardWidth? = nil) {
+        self.id = id
+        self.kind = kind
+        self.params = params
+        self.label = label
+        self.width = width
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, params, label, width
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        kind = try c.decode(DashKind.self, forKey: .kind)
+        params = try c.decodeIfPresent([String: String].self, forKey: .params) ?? [:]
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        if let rawWidth = try c.decodeIfPresent(String.self, forKey: .width) {
+            width = DashCardWidth(rawValue: rawWidth)
+        } else {
+            width = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(params, forKey: .params)
+        try c.encode(label, forKey: .label)
+        try c.encodeIfPresent(width, forKey: .width)
+    }
 
     /// Stable per-card key for widget-config selection and last-good caches.
     /// HK-wide/singleton kinds collapse to the kind; personalized cards use the
@@ -135,6 +200,46 @@ struct DashCard: Codable, Equatable, Identifiable {
                 return r.isEmpty ? $0.label : r
             }.joined(separator: "、")
         }
+    }
+}
+
+/// Deterministic two-column row packing for Today dashboard cards.
+enum DashboardGridRow: Equatable, Identifiable {
+    case full(DashCard)
+    case pair(DashCard, DashCard?)
+
+    var id: String {
+        switch self {
+        case .full(let c): return "full-\(c.id.uuidString)"
+        case .pair(let a, let b):
+            if let b { return "pair-\(a.id.uuidString)-\(b.id.uuidString)" }
+            return "single-\(a.id.uuidString)"
+        }
+    }
+
+    static func pack(_ cards: [DashCard]) -> [DashboardGridRow] {
+        var rows: [DashboardGridRow] = []
+        var pending: DashCard?
+        for card in cards {
+            if card.effectiveWidth == .wide {
+                if let left = pending {
+                    rows.append(.pair(left, nil))
+                    pending = nil
+                }
+                rows.append(.full(card))
+            } else {
+                if let left = pending {
+                    rows.append(.pair(left, card))
+                    pending = nil
+                } else {
+                    pending = card
+                }
+            }
+        }
+        if let left = pending {
+            rows.append(.pair(left, nil))
+        }
+        return rows
     }
 }
 
@@ -184,5 +289,56 @@ struct DashboardConfig: Codable, Equatable {
 
     var hasHKWideCity: Bool {
         cards.contains { [.weather, .aqhi, .tide, .holiday, .hsi, .fx].contains($0.kind) }
+    }
+
+    // MARK: grid packing & identity-preserving mutations
+
+    func gridRows() -> [DashboardGridRow] {
+        DashboardGridRow.pack(cards)
+    }
+
+    /// Reorder a card to the position of another card, preserving exact UUID,
+    /// favoriteKey, params, label and width.
+    @discardableResult
+    mutating func moveCard(fromID sourceID: UUID, toID targetID: UUID) -> Bool {
+        guard sourceID != targetID,
+              let fromIndex = cards.firstIndex(where: { $0.id == sourceID }),
+              let toIndex = cards.firstIndex(where: { $0.id == targetID }) else {
+            return false
+        }
+        let item = cards.remove(at: fromIndex)
+        cards.insert(item, at: toIndex)
+        return true
+    }
+
+    /// Shift a card by a relative offset (-1 = earlier, +1 = later) for
+    /// accessible button/action rearrangement while preserving identity.
+    @discardableResult
+    mutating func moveCard(id: UUID, by offset: Int) -> Bool {
+        guard offset != 0,
+              let fromIndex = cards.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        let targetIndex = max(0, min(cards.count - 1, fromIndex + offset))
+        guard targetIndex != fromIndex else { return false }
+        let item = cards.remove(at: fromIndex)
+        cards.insert(item, at: targetIndex)
+        return true
+    }
+
+    /// Set or clear a card's width preference in place without altering identity.
+    @discardableResult
+    mutating func setWidth(_ width: DashCardWidth?, forCardID id: UUID) -> Bool {
+        guard let idx = cards.firstIndex(where: { $0.id == id }) else { return false }
+        cards[idx].width = width
+        return true
+    }
+
+    /// Toggle a card between compact (1-col) and wide (2-col) in place.
+    @discardableResult
+    mutating func toggleWidth(forCardID id: UUID) -> Bool {
+        guard let idx = cards.firstIndex(where: { $0.id == id }) else { return false }
+        cards[idx].width = cards[idx].effectiveWidth.toggled
+        return true
     }
 }

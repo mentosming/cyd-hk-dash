@@ -25,6 +25,7 @@
 		2347EF5970FFDE4812E05F3F /* TollEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A14BB7E73C2B68B3E0D7E3F1 /* TollEngine.swift */; };
 		31CFD79354FC9EDB4BA4E45C /* FinanceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 253961044DD9FAE13BF861D8 /* FinanceService.swift */; };
 		322C5397ED408948A5326A42 /* sf_pickup.json in Resources */ = {isa = PBXBuildFile; fileRef = 23167C1780D98F9939D59AD5 /* sf_pickup.json */; };
+		3516ED2EFC1EF7734B0CFB1B /* TransitArtwork.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 254EEE9F9F178E063E91F756 /* TransitArtwork.xcassets */; };
 		352C3BB0B0A657DEE62D2B7D /* BoardPreviewSkins.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59C5B84C4D7B29A84B1A2D44 /* BoardPreviewSkins.swift */; };
 		38FAB5162925C8A9498DD83C /* FuelPriceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */; };
 		3D5CA4683C70CCF9D6F13F34 /* OperatingPeriod.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50EC8523787F392806D43470 /* OperatingPeriod.swift */; };
@@ -32,6 +33,7 @@
 		4559AD4029FEDE52982BE985 /* DashCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91D21423F4373F48EFC3F724 /* DashCoordinator.swift */; };
 		4973A5E911ADF18031D8FB08 /* SushiroService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3456C5BC81768DE36656803B /* SushiroService.swift */; };
 		4CEB41EC5B295C1AC8700CB9 /* TransitService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9063E9EF5CE2914802544F3D /* TransitService.swift */; };
+		4D6DD9C5AA7CCE1448E9D643 /* TransitArtwork.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 254EEE9F9F178E063E91F756 /* TransitArtwork.xcassets */; };
 		4ED06B8ACDAA1803C6423F43 /* SlotConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 697869AF62FE31F353719F69 /* SlotConfig.swift */; };
 		4F960594686EAB7638CD0BF0 /* CarparkService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E014A41C1DB6C9DC78D572CD /* CarparkService.swift */; };
 		51B408A5AFBDB9841604B0AB /* JourneyTimeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46A30222A483D685699E9654 /* JourneyTimeService.swift */; };
@@ -160,6 +162,7 @@
 		220B7DCF5A3085BC993CABE8 /* Products.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Products.swift; sourceTree = "<group>"; };
 		23167C1780D98F9939D59AD5 /* sf_pickup.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = sf_pickup.json; sourceTree = "<group>"; };
 		253961044DD9FAE13BF861D8 /* FinanceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinanceService.swift; sourceTree = "<group>"; };
+		254EEE9F9F178E063E91F756 /* TransitArtwork.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = TransitArtwork.xcassets; sourceTree = "<group>"; };
 		2B22F165CB91C04D707FC253 /* EVChargerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EVChargerService.swift; sourceTree = "<group>"; };
 		3456C5BC81768DE36656803B /* SushiroService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SushiroService.swift; sourceTree = "<group>"; };
 		3676FB745460FA1383644B1B /* MeterQueryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeterQueryService.swift; sourceTree = "<group>"; };
@@ -259,6 +262,7 @@
 				9319BE7A64808B38C88AA891 /* TideService.swift */,
 				A14BB7E73C2B68B3E0D7E3F1 /* TollEngine.swift */,
 				C5A5EE09722DE8D1F2DEB8F0 /* TrafficNewsService.swift */,
+				254EEE9F9F178E063E91F756 /* TransitArtwork.xcassets */,
 				9063E9EF5CE2914802544F3D /* TransitService.swift */,
 				BF8B3289E39D5C55438B22EA /* WeatherService.swift */,
 			);
@@ -439,6 +443,7 @@
 			buildConfigurationList = FD1E27A8B88FA101043232DE /* Build configuration list for PBXNativeTarget "HKCarDashWidgets" */;
 			buildPhases = (
 				9CA6EDC57BF0FACCF36170E0 /* Sources */,
+				07DD4D7A460398E5A65E43D7 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -496,11 +501,20 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		07DD4D7A460398E5A65E43D7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4D6DD9C5AA7CCE1448E9D643 /* TransitArtwork.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		4F441B756C121CA2E3BD2C72 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				1EB998885CCC6E878D493550 /* Assets.xcassets in Resources */,
+				3516ED2EFC1EF7734B0CFB1B /* TransitArtwork.xcassets in Resources */,
 				322C5397ED408948A5326A42 /* sf_pickup.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
