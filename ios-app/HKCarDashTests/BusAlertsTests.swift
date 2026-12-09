@@ -1084,4 +1084,209 @@ final class BusAlertsTests: XCTestCase {
         XCTAssertNil(manager3.pendingArmAttempt(for: target))
         XCTAssertNil(manager3.errorMessage(for: target))
     }
+
+    // MARK: 12. Hong Kong notify window (scheduled create is a different path)
+
+    func testDefaultWindowIsNextHalfHourInHongKongIncludingOvernight() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = WidgetFormat.hkTimeZone
+        let afternoon = calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 18, minute: 7, second: 10))!
+        let afternoonWindow = BusAlertNotifyWindow.defaultWindow(now: afternoon)
+        XCTAssertEqual(afternoonWindow.notifyFrom, calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 18, minute: 30))!)
+        XCTAssertEqual(afternoonWindow.notifyUntil, calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 19, minute: 0))!)
+
+        let exact = calendar.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 7, minute: 0, second: 0))!
+        let exactWindow = BusAlertNotifyWindow.defaultWindow(now: exact)
+        XCTAssertEqual(exactWindow.notifyFrom, calendar.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 7, minute: 30))!)
+
+        let late = calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 23, minute: 50))!
+        let overnight = BusAlertNotifyWindow.defaultWindow(now: late)
+        XCTAssertEqual(overnight.notifyFrom, calendar.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 0, minute: 0))!)
+        XCTAssertEqual(overnight.notifyUntil, calendar.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 0, minute: 30))!)
+
+        let backwards = BusAlertNotifyWindow(notifyFrom: overnight.notifyUntil, notifyUntil: overnight.notifyFrom)
+        XCTAssertNotNil(backwards.rejectionReason(now: late))
+        XCTAssertNil(overnight.rejectionReason(now: late))
+        let day: TimeInterval = 86_400
+        XCTAssertNil(BusAlertNotifyWindow(notifyFrom: late, notifyUntil: late.addingTimeInterval(day))
+            .rejectionReason(now: late))
+        XCTAssertNotNil(BusAlertNotifyWindow(notifyFrom: late, notifyUntil: late.addingTimeInterval(day + 1))
+            .rejectionReason(now: late))
+        let nextWeek = late.addingTimeInterval(7 * day)
+        XCTAssertNil(BusAlertNotifyWindow(notifyFrom: nextWeek.addingTimeInterval(-1800), notifyUntil: nextWeek)
+            .rejectionReason(now: late))
+        XCTAssertNotNil(BusAlertNotifyWindow(notifyFrom: nextWeek.addingTimeInterval(-1800),
+                                            notifyUntil: nextWeek.addingTimeInterval(1)).rejectionReason(now: late))
+    }
+
+    func testScheduledArmUsesDistinctPathAndKeepsWindowOnRetryWithoutImmediateDowngrade() async throws {
+        let storage = InMemorySecretStorage()
+        let transport = MockHTTPTransport()
+        let push = MockPushSystem()
+        push.status = .authorized
+        let manager = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push,
+            defaults: testDefaults)
+        push.onRegisterRemote = { [weak manager] in
+            manager?.didReceiveAPNsDeviceToken("aabbccddeeff00112233445566778899")
+        }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = WidgetFormat.hkTimeZone
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: Date()))!
+        let from = calendar.date(bySettingHour: 7, minute: 0, second: 0, of: tomorrow)!
+        let until = calendar.date(byAdding: .minute, value: 30, to: from)!
+        let window = BusAlertNotifyWindow(
+            notifyFrom: from, notifyUntil: until)
+        let fromISO = BusAlertNotifyWindow.iso8601HongKong(from)
+        let untilISO = BusAlertNotifyWindow.iso8601HongKong(until)
+        let target = sampleTarget()
+
+        transport.enqueue(status: 201, json: ["ok": true])
+        transport.enqueue(status: 404, json: ["error": "not_found"])
+        await manager.arm(target: target, leadMinutes: .ten, notifyWindow: window)
+
+        let pending = try XCTUnwrap(manager.pendingArmAttempt(for: target))
+        XCTAssertEqual(pending.notifyWindow, window)
+        XCTAssertEqual(pending.leadMinutes, .ten)
+        XCTAssertEqual(transport.requests.count, 2)
+        XCTAssertTrue(transport.requests[1].url.contains("/scheduled-alerts/\(pending.alertId)"))
+        XCTAssertFalse(transport.requests.contains { $0.url.contains("/alerts/") })
+        XCTAssertEqual(transport.requests[1].bodyJSON?["leadMinutes"] as? Int, 10)
+        XCTAssertEqual(transport.requests[1].bodyJSON?["notifyFrom"] as? String, fromISO)
+        XCTAssertEqual(transport.requests[1].bodyJSON?["notifyUntil"] as? String, untilISO)
+        XCTAssertTrue(fromISO.hasSuffix("T07:00:00+08:00"))
+        XCTAssertFalse(manager.isConfirmedArmed(for: target))
+        XCTAssertTrue(manager.errorMessage(for: target)?.contains("未改為即時提醒") == true)
+
+        var scheduledResponse: [String: Any] = [
+            "id": pending.alertId,
+            "state": "armed",
+            "expiresAt": untilISO,
+            "stopId": sampleStopId,
+            "route": "1A",
+            "direction": "O",
+            "serviceType": 1,
+            "stopSequence": 12,
+            "leadMinutes": 10,
+            "notifyFrom": fromISO,
+            "notifyUntil": untilISO,
+        ]
+        var wrongRoute = scheduledResponse
+        wrongRoute["route"] = "2"
+        transport.enqueue(status: 201, json: wrongRoute)
+        await manager.arm(target: target, leadMinutes: .ten, notifyWindow: window)
+        XCTAssertEqual(manager.pendingArmAttempt(for: target)?.alertId, pending.alertId)
+        XCTAssertFalse(manager.isConfirmedArmed(for: target))
+
+        transport.enqueue(status: 201, json: scheduledResponse)
+        await manager.arm(target: target, leadMinutes: .ten, notifyWindow: window)
+        XCTAssertEqual(transport.requests.count, 4)
+        XCTAssertTrue(transport.requests[3].url.hasSuffix("/scheduled-alerts/\(pending.alertId)"))
+        XCTAssertEqual(transport.requests[3].bodyJSON?["leadMinutes"] as? Int, 10)
+        XCTAssertNil(manager.pendingArmAttempt(for: target))
+        XCTAssertTrue(manager.isConfirmedArmed(for: target))
+        XCTAssertEqual(manager.record(for: target)?.leadMinutes, 10)
+        XCTAssertEqual(manager.record(for: target)?.schedule, window)
+        XCTAssertEqual(manager.record(for: target)?.expiresAt, window.notifyUntil)
+
+        transport.enqueue(status: 200, json: ["state": "cancelled"])
+        await manager.cancel(target: target)
+        XCTAssertEqual(transport.requests.last?.method, "DELETE")
+        XCTAssertTrue(transport.requests.last?.url.hasSuffix("/alerts/\(pending.alertId)") == true)
+        XCTAssertEqual(manager.record(for: target)?.state, .cancelled)
+
+        // A finished window on the same route must not block a new pending alert's GET.
+        let next = BusAlertNotifyWindow(
+            notifyFrom: from.addingTimeInterval(3600), notifyUntil: until.addingTimeInterval(3600))
+        transport.enqueueError(URLError(.timedOut))
+        await manager.arm(target: target, leadMinutes: .ten, notifyWindow: next)
+        let nextPending = try XCTUnwrap(manager.pendingArmAttempt(for: target))
+        XCTAssertNotEqual(nextPending.alertId, pending.alertId)
+        scheduledResponse["id"] = nextPending.alertId
+        scheduledResponse["notifyFrom"] = BusAlertNotifyWindow.iso8601HongKong(next.notifyFrom)
+        scheduledResponse["notifyUntil"] = BusAlertNotifyWindow.iso8601HongKong(next.notifyUntil)
+        scheduledResponse["expiresAt"] = scheduledResponse["notifyUntil"]
+        transport.enqueue(status: 200, json: scheduledResponse)
+        await manager.refreshAlert(for: target)
+        XCTAssertNil(manager.pendingArmAttempt(for: target))
+        XCTAssertEqual(manager.record(for: target)?.schedule, next)
+
+        scheduledResponse["notifyFrom"] = fromISO
+        scheduledResponse["notifyUntil"] = untilISO
+        scheduledResponse["expiresAt"] = untilISO
+        transport.enqueue(status: 200, json: scheduledResponse)
+        await manager.refreshAlert(for: target)
+        XCTAssertEqual(manager.record(for: target)?.schedule, next)
+    }
+
+    func testUnresolvedScheduledIdentityDoesNotSwitchToImmediate() async throws {
+        let storage = InMemorySecretStorage()
+        let transport = MockHTTPTransport()
+        let push = MockPushSystem()
+        push.status = .authorized
+        let manager = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push,
+            defaults: testDefaults)
+        push.onRegisterRemote = { [weak manager] in
+            manager?.didReceiveAPNsDeviceToken("00112233445566778899aabbccddeeff")
+        }
+        let window = BusAlertNotifyWindow.defaultWindow()
+        let target = sampleTarget()
+        transport.enqueue(status: 201, json: ["ok": true])
+        transport.enqueueError(URLError(.timedOut))
+        await manager.arm(target: target, leadMinutes: .five, notifyWindow: window)
+        let pending = try XCTUnwrap(manager.pendingArmAttempt(for: target))
+        XCTAssertEqual(pending.notifyWindow, window)
+
+        let untilISO = BusAlertNotifyWindow.iso8601HongKong(window.notifyUntil)
+        let fromISO = BusAlertNotifyWindow.iso8601HongKong(window.notifyFrom)
+        var record: [String: Any] = [
+            "id": pending.alertId,
+            "state": "armed",
+            "expiresAt": untilISO,
+            "stopId": sampleStopId,
+            "route": "1A",
+            "direction": "O",
+            "serviceType": 1,
+            "stopSequence": 12,
+            "leadMinutes": 5,
+        ]
+        transport.enqueue(status: 200, json: record)
+        await manager.refreshAlert(for: target)
+        XCTAssertFalse(manager.isConfirmedArmed(for: target))
+        XCTAssertEqual(manager.pendingArmAttempt(for: target)?.alertId, pending.alertId)
+        record["notifyFrom"] = fromISO
+        record["notifyUntil"] = untilISO
+        transport.enqueue(status: 200, json: record)
+        await manager.arm(target: target, leadMinutes: .five, notifyWindow: nil)
+        XCTAssertEqual(transport.requests.last?.method, "GET")
+        XCTAssertTrue(transport.requests.last?.url.hasSuffix("/alerts/\(pending.alertId)") == true)
+        XCTAssertFalse(transport.requests.contains { $0.method == "PUT" && $0.url.contains("/alerts/") })
+        XCTAssertNil(manager.pendingArmAttempt(for: target))
+        XCTAssertEqual(manager.record(for: target)?.schedule?.notifyFrom, window.notifyFrom)
+        XCTAssertTrue(manager.errorMessage(for: target)?.contains("未改為即時提醒") == true)
+    }
+
+    func testLegacyPersistedAlertAndPendingDecodeWithoutWindow() throws {
+        let recordJSON = """
+        {"id":"11111111-1111-4111-8111-111111111111","state":"armed","expiresAt":767000000,"stopId":"1234567890ABCDEF","route":"1A","direction":"O","serviceType":1,"stopSequence":12,"leadMinutes":5}
+        """.data(using: .utf8)!
+        let record = try JSONDecoder().decode(BusAlertRecord.self, from: recordJSON)
+        XCTAssertNil(record.schedule)
+        XCTAssertEqual(record.leadMinutes, 5)
+
+        let pendingJSON = """
+        {"alertId":"11111111-1111-4111-8111-111111111111","leadMinutes":5}
+        """.data(using: .utf8)!
+        let pending = try JSONDecoder().decode(BusAlertManager.PendingArmAttempt.self, from: pendingJSON)
+        XCTAssertNil(pending.notifyWindow)
+        XCTAssertEqual(pending.leadMinutes, .five)
+    }
 }

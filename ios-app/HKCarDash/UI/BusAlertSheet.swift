@@ -94,12 +94,18 @@ struct BusAlertBellButton: View {
     private func accessibilityLabel(record: BusAlertRecord?, isArmed: Bool, isSending: Bool, isUnresolved: Bool) -> String {
         let stopPart = target.stopName.isEmpty ? target.stopId : target.stopName
         if isArmed, let mins = record?.leadMinutes {
+            if let schedule = record?.schedule {
+                return "\(target.route)於\(stopPart)已開啟指定時段提醒，香港時間\(schedule.readout)，提前\(mins)分鐘"
+            }
             return "\(target.route)於\(stopPart)已開啟提前\(mins)分鐘到站提醒"
         }
         if isSending {
             return "\(target.route)於\(stopPart)到站提醒正在發送中"
         }
         if isUnresolved {
+            if let schedule = manager.pendingArmAttempt(for: target)?.notifyWindow {
+                return "\(target.route)於\(stopPart)指定時段提醒待確認，香港時間\(schedule.readout)"
+            }
             return "\(target.route)於\(stopPart)到站提醒待伺服器確認"
         }
         return "設定\(target.route)於\(stopPart)到站提醒"
@@ -115,6 +121,28 @@ struct BusAlertSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var selectedLead: BusAlertLeadMinutes = .defaultValue
+    @State private var alertMode: BusAlertSheetMode = .immediate
+    @State private var notifyFrom: Date = BusAlertNotifyWindow.defaultWindow().notifyFrom
+    @State private var notifyUntil: Date = BusAlertNotifyWindow.defaultWindow().notifyUntil
+    @State private var scheduleFormError: String?
+
+    private enum BusAlertSheetMode: String, CaseIterable, Identifiable {
+        case immediate
+        case scheduled
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .immediate: return "即時提醒"
+            case .scheduled: return "指定時段"
+            }
+        }
+    }
+
+    private var controlsLocked: Bool {
+        isConfirmedArmed || isSending || hasUnresolvedAttempt || isInFlight
+    }
 
     private var record: BusAlertRecord? {
         manager.record(for: target)
@@ -145,6 +173,10 @@ struct BusAlertSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     routeSummaryCard
+                    modeSection
+                    if alertMode == .scheduled {
+                        scheduleSection
+                    }
                     leadTimeSection
                     statusAndActionSection
                 }
@@ -162,15 +194,16 @@ struct BusAlertSheet: View {
                 }
             }
             .task {
-                syncSelectedLead()
+                let seeded = BusAlertNotifyWindow.defaultWindow()
+                notifyFrom = seeded.notifyFrom
+                notifyUntil = seeded.notifyUntil
+                syncScheduleControls()
                 await manager.refreshPermissionStatus()
                 await manager.refreshAlert(for: target)
-                syncSelectedLead()
+                syncScheduleControls()
             }
-            .onChange(of: manager.pendingArmAttempt(for: target)) { _, newPending in
-                if let newPending {
-                    selectedLead = newPending.leadMinutes
-                }
+            .onChange(of: manager.pendingArmAttempt(for: target)) { _, _ in
+                syncScheduleControls()
             }
         }
         .environment(\.colorScheme, .light)
@@ -228,7 +261,9 @@ struct BusAlertSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Brand.ivoryCard.opacity(0.9), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            Text("單次提醒：當此站實時班次預計喺指定時間內到站時，只發送一次推送通知（不觸發原定班次），點按通知可直接返回此車站。")
+            Text(alertMode == .scheduled
+                 ? "只喺所選時段提醒一次，以實時班次為準。"
+                 : "下一班實時班次符合提前時間時，提醒一次。")
                 .font(Brand.textRegular(12, relativeTo: .caption))
                 .foregroundStyle(Brand.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -257,13 +292,69 @@ struct BusAlertSheet: View {
             .overlay(Capsule().strokeBorder(Brand.stationPinkBorder.opacity(0.55), lineWidth: 1))
     }
 
+    // MARK: - Immediate vs Hong Kong notify window
+
+    private var modeSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("提醒方式")
+                .font(Brand.displayExtraBold(15, relativeTo: .subheadline))
+                .foregroundStyle(Brand.ink)
+            HStack(spacing: 10) {
+                ForEach(BusAlertSheetMode.allCases) { mode in
+                    let isSelected = alertMode == mode
+                    Button {
+                        alertMode = mode
+                        scheduleFormError = nil
+                    } label: {
+                        Text(mode.title)
+                            .font(Brand.displayExtraBold(15, relativeTo: .subheadline))
+                            .foregroundStyle(isSelected ? Brand.ivoryCard : Brand.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(
+                                isSelected ? Brand.hkTeal : Brand.ivoryCard,
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(isSelected ? Brand.inkBorder : Brand.inkBorder.opacity(0.35), lineWidth: isSelected ? 1.6 : 1.1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(controlsLocked)
+                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                }
+            }
+        }
+    }
+
+    private var scheduleSection: some View {
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("通知時段（香港時間）")
+                .font(Brand.displayExtraBold(15, relativeTo: .subheadline))
+                .foregroundStyle(Brand.ink)
+
+            DatePicker("開始", selection: $notifyFrom, displayedComponents: [.date, .hourAndMinute])
+                .disabled(controlsLocked)
+                .accessibilityLabel("開始時間，香港時間")
+            DatePicker("結束", selection: $notifyUntil, displayedComponents: [.date, .hourAndMinute])
+                .disabled(controlsLocked)
+                .accessibilityLabel("結束時間，香港時間")
+        }
+        .environment(\.timeZone, WidgetFormat.hkTimeZone)
+        .environment(\.calendar, BusAlertNotifyWindow.hongKongCalendar)
+        .environment(\.locale, Locale(identifier: "zh_HK"))
+    }
+
     // MARK: - Lead Time Selection (3 / 5 / 10 min, default 5)
 
     private var leadTimeSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("到站前幾耐提醒你？")
+            Text(alertMode == .scheduled ? "時段內，到站前幾耐先提醒？" : "到站前幾耐提醒你？")
                 .font(Brand.displayExtraBold(15, relativeTo: .subheadline))
                 .foregroundStyle(Brand.ink)
+            Text("預設 5 分鐘，可選 3、5 或 10 分鐘。即時提醒維持原本行為。")
+                .font(Brand.textRegular(12, relativeTo: .caption))
+                .foregroundStyle(Brand.inkMuted)
 
             HStack(spacing: 10) {
                 ForEach(BusAlertLeadMinutes.allCases) { option in
@@ -292,8 +383,8 @@ struct BusAlertSheet: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .disabled(isConfirmedArmed || isSending || hasUnresolvedAttempt || isInFlight)
-                    .opacity((isConfirmedArmed || isSending || hasUnresolvedAttempt) && !isSelected ? 0.55 : 1)
+                    .disabled(controlsLocked)
+                    .opacity(controlsLocked && !isSelected ? 0.55 : 1)
                     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                     .accessibilityLabel("提前\(option.rawValue)分鐘提醒")
                 }
@@ -343,6 +434,15 @@ struct BusAlertSheet: View {
                 }
             }
 
+            if let scheduleFormError {
+                bannerCard(
+                    icon: "exclamationmark.triangle.fill",
+                    tint: Brand.vermilion,
+                    background: Brand.stationPink,
+                    title: "指定時段未符合",
+                    message: scheduleFormError)
+            }
+
             if let errorMsg = manager.errorMessage(for: target) {
                 bannerCard(
                     icon: "xmark.octagon.fill",
@@ -358,8 +458,8 @@ struct BusAlertSheet: View {
                         icon: "checkmark.seal.fill",
                         tint: Brand.hkTeal,
                         background: Brand.hkTealLight,
-                        title: "已開啟單次提醒（提前 \(rec.leadMinutes) 分鐘）",
-                        message: "伺服器已確認生效，有效至 \(WidgetFormat.clockTimeText(rec.expiresAt))。")
+                        title: armedTitle(rec),
+                        message: armedMessage(rec))
 
                     Button {
                         Task { await manager.cancel(target: target) }
@@ -417,8 +517,8 @@ struct BusAlertSheet: View {
                         icon: "questionmark.circle.fill",
                         tint: Brand.meterAmber,
                         background: Brand.sunBottom,
-                        title: "未能確認提醒狀態（提前 \(pending.leadMinutes.rawValue) 分鐘）",
-                        message: "上次開啟請求未收到伺服器最終回應。為免重複提醒，已鎖定提前時間，請先重新檢查狀態、以同一設定重試或取消。")
+                        title: unresolvedTitle(pending),
+                        message: unresolvedMessage(pending))
 
                     Button {
                         Task { await manager.refreshAlert(for: target) }
@@ -437,31 +537,38 @@ struct BusAlertSheet: View {
                     .buttonStyle(.plain)
                     .disabled(isInFlight)
 
-                    Button {
-                        Task { await manager.arm(target: target, leadMinutes: pending.leadMinutes) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isInFlight {
-                                ProgressView().controlSize(.small).tint(Brand.ivoryCard)
-                            } else {
-                                Image(systemName: "bell.badge.fill")
+                    if pending.notifyWindow?.rejectionReason() == nil {
+                        Button {
+                            Task {
+                                await manager.arm(
+                                    target: target,
+                                    leadMinutes: pending.leadMinutes,
+                                    notifyWindow: pending.notifyWindow)
                             }
-                            Text(isInFlight ? "正在重試開啟提醒…" : "重試開啟提醒（\(pending.leadMinutes.rawValue) 分鐘）")
-                                .font(Brand.displayExtraBold(15, relativeTo: .headline))
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isInFlight {
+                                    ProgressView().controlSize(.small).tint(Brand.ivoryCard)
+                                } else {
+                                    Image(systemName: "bell.badge.fill")
+                                }
+                                Text(isInFlight ? "正在重試…" : retryButtonTitle(pending))
+                                    .font(Brand.displayExtraBold(15, relativeTo: .headline))
+                            }
+                            .foregroundStyle(Brand.ivoryCard)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(
+                                manager.isConfigured ? Brand.hkTeal : Brand.inkMuted.opacity(0.45),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Brand.inkBorder.opacity(manager.isConfigured ? 0.85 : 0.25), lineWidth: 1.5)
+                            )
                         }
-                        .foregroundStyle(Brand.ivoryCard)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(
-                            manager.isConfigured ? Brand.hkTeal : Brand.inkMuted.opacity(0.45),
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Brand.inkBorder.opacity(manager.isConfigured ? 0.85 : 0.25), lineWidth: 1.5)
-                        )
+                        .buttonStyle(.plain)
+                        .disabled(!manager.isConfigured || isInFlight)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!manager.isConfigured || isInFlight)
 
                     Button {
                         Task { await manager.cancel(target: target) }
@@ -491,7 +598,9 @@ struct BusAlertSheet: View {
                 }
 
                 Button {
-                    Task { await manager.arm(target: target, leadMinutes: selectedLead) }
+                    let window = selectedWindowForArm()
+                    if alertMode == .scheduled, window == nil { return }
+                    Task { await manager.arm(target: target, leadMinutes: selectedLead, notifyWindow: window) }
                 } label: {
                     HStack(spacing: 8) {
                         if isInFlight {
@@ -550,13 +659,77 @@ struct BusAlertSheet: View {
         )
     }
 
-    private func syncSelectedLead() {
+    private func syncScheduleControls() {
         if let pending = manager.pendingArmAttempt(for: target) {
             selectedLead = pending.leadMinutes
-        } else if let rec = manager.record(for: target),
-                  let lead = BusAlertLeadMinutes(rawValue: rec.leadMinutes) {
-            selectedLead = lead
+            if let window = pending.notifyWindow {
+                alertMode = .scheduled
+                notifyFrom = window.notifyFrom
+                notifyUntil = window.notifyUntil
+            } else {
+                alertMode = .immediate
+            }
+            return
         }
+        if let rec = manager.record(for: target),
+           rec.state.isActive, !rec.isEffectivelyExpired(),
+           let lead = BusAlertLeadMinutes(rawValue: rec.leadMinutes) {
+            selectedLead = lead
+            if let window = rec.schedule {
+                alertMode = .scheduled
+                notifyFrom = window.notifyFrom
+                notifyUntil = window.notifyUntil
+            }
+        }
+    }
+
+    private func selectedWindowForArm() -> BusAlertNotifyWindow? {
+        guard alertMode == .scheduled else {
+            scheduleFormError = nil
+            return nil
+        }
+        let window = BusAlertNotifyWindow(notifyFrom: notifyFrom, notifyUntil: notifyUntil)
+        if let reason = window.rejectionReason() {
+            scheduleFormError = reason
+            return nil
+        }
+        scheduleFormError = nil
+        return window
+    }
+
+    private func armedTitle(_ rec: BusAlertRecord) -> String {
+        if rec.schedule != nil {
+            return "已開啟指定時段提醒（提前 \(rec.leadMinutes) 分鐘）"
+        }
+        return "已開啟單次提醒（提前 \(rec.leadMinutes) 分鐘）"
+    }
+
+    private func armedMessage(_ rec: BusAlertRecord) -> String {
+        if let schedule = rec.schedule {
+            return "伺服器已確認。只會喺香港時間 \(schedule.readout)（開始包含、結束唔包含）內發送。開始 \(BusAlertNotifyWindow.hongKongReadout(schedule.notifyFrom))，結束 \(BusAlertNotifyWindow.hongKongReadout(schedule.notifyUntil))。"
+        }
+        return "伺服器已確認生效，有效至 \(WidgetFormat.clockTimeText(rec.expiresAt))。"
+    }
+
+    private func unresolvedTitle(_ pending: BusAlertManager.PendingArmAttempt) -> String {
+        if pending.notifyWindow != nil {
+            return "未能確認指定時段（提前 \(pending.leadMinutes.rawValue) 分鐘）"
+        }
+        return "未能確認提醒狀態（提前 \(pending.leadMinutes.rawValue) 分鐘）"
+    }
+
+    private func unresolvedMessage(_ pending: BusAlertManager.PendingArmAttempt) -> String {
+        if let window = pending.notifyWindow {
+            return "上次指定時段未收到伺服器最終回應。原本窗口係香港時間 \(window.readout)。未改做即時提醒。請用同一時段重試、重新檢查或取消。"
+        }
+        return "上次開啟請求未收到伺服器最終回應。為免重複提醒，已鎖定提前時間，請先重新檢查狀態、以同一設定重試或取消。"
+    }
+
+    private func retryButtonTitle(_ pending: BusAlertManager.PendingArmAttempt) -> String {
+        if let window = pending.notifyWindow {
+            return "重試指定時段（\(window.readout)，提前 \(pending.leadMinutes.rawValue) 分鐘）"
+        }
+        return "重試開啟提醒（\(pending.leadMinutes.rawValue) 分鐘）"
     }
 
     private func terminalStatusCaption(_ rec: BusAlertRecord) -> String {

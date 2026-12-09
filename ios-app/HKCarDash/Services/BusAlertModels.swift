@@ -48,6 +48,75 @@ enum BusAlertLeadMinutes: Int, CaseIterable, Identifiable, Codable, Equatable {
     var shortTitle: String { "\(rawValue)分" }
 }
 
+/// Inclusive start, exclusive end, in absolute instants. Wall times are always Hong Kong.
+struct BusAlertNotifyWindow: Codable, Equatable, Hashable {
+    let notifyFrom: Date
+    let notifyUntil: Date
+
+    static var hongKongCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = WidgetFormat.hkTimeZone
+        return calendar
+    }
+
+    /// Next half-hour boundary in Asia/Hong_Kong, lasting 30 minutes.
+    /// A boundary at or after 23:30 rolls onto the next calendar day.
+    static func defaultWindow(now: Date = Date()) -> BusAlertNotifyWindow {
+        let calendar = hongKongCalendar
+        let startOfMinute = calendar.date(
+            from: calendar.dateComponents([.year, .month, .day, .hour, .minute], from: now)
+        ) ?? now
+        let minute = calendar.component(.minute, from: startOfMinute)
+        let remainder = minute % 30
+        let minutesToAdd = remainder == 0 ? 30 : (30 - remainder)
+        let from = calendar.date(byAdding: .minute, value: minutesToAdd, to: startOfMinute) ?? startOfMinute
+        let until = calendar.date(byAdding: .minute, value: 30, to: from) ?? from.addingTimeInterval(30 * 60)
+        return BusAlertNotifyWindow(notifyFrom: from, notifyUntil: until)
+    }
+
+    /// End must be strictly after start and still in the future. Overnight is valid when the dates say so.
+    func rejectionReason(now: Date = Date()) -> String? {
+        if notifyUntil <= notifyFrom {
+            return "結束時間必須遲過開始時間。跨夜請分別揀開始同結束日期。"
+        }
+        if notifyUntil <= now {
+            return "結束時間必須係未來（以香港時間計）。"
+        }
+        let day: TimeInterval = 86_400
+        if notifyUntil.timeIntervalSince(notifyFrom) > day || notifyUntil.timeIntervalSince(now) > 7 * day {
+            return "提醒時段最多 24 小時，結束時間須在未來 7 日內。"
+        }
+        return nil
+    }
+
+    static func iso8601HongKong(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = WidgetFormat.hkTimeZone
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
+    }
+
+    static func hongKongReadout(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = WidgetFormat.hkTimeZone
+        formatter.locale = Locale(identifier: "zh_HK")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter.string(from: date)
+    }
+
+    var readout: String {
+        "\(Self.hongKongReadout(notifyFrom)) 至 \(Self.hongKongReadout(notifyUntil))"
+    }
+
+    func matchesWireWindow(_ actual: BusAlertNotifyWindow?) -> Bool {
+        guard let actual else { return false }
+        return abs(actual.notifyFrom.timeIntervalSince(notifyFrom)) < 1 &&
+            abs(actual.notifyUntil.timeIntervalSince(notifyUntil)) < 1
+    }
+
+}
+
 enum BusAlertState: String, Codable, Equatable {
     case armed
     case sending
@@ -196,9 +265,37 @@ struct BusAlertRecord: Codable, Equatable {
     let serviceType: Int
     let stopSequence: Int?
     let leadMinutes: Int
+    /// Absent on instant alerts and on records saved before scheduled windows existed.
+    var notifyFrom: Date? = nil
+    var notifyUntil: Date? = nil
+
+    var schedule: BusAlertNotifyWindow? {
+        guard let notifyFrom, let notifyUntil else { return nil }
+        return BusAlertNotifyWindow(notifyFrom: notifyFrom, notifyUntil: notifyUntil)
+    }
+
+    func replacing(state: BusAlertState) -> BusAlertRecord {
+        BusAlertRecord(
+            id: id,
+            state: state,
+            expiresAt: expiresAt,
+            stopId: stopId,
+            route: route,
+            direction: direction,
+            serviceType: serviceType,
+            stopSequence: stopSequence,
+            leadMinutes: leadMinutes,
+            notifyFrom: notifyFrom,
+            notifyUntil: notifyUntil)
+    }
 
     var targetKey: String {
         "\(stopId.uppercased())|\(route.uppercased())|\(direction.uppercased())|\(serviceType)|\(stopSequence ?? 0)"
+    }
+
+    /// The server may resolve the only valid stop sequence if none was requested.
+    func matchesTargetKey(_ key: String) -> Bool {
+        targetKey == key || key == "\(stopId.uppercased())|\(route.uppercased())|\(direction.uppercased())|\(serviceType)|0"
     }
 
     /// True if the server marked it expired or an armed alert has passed its expiry window.

@@ -1,6 +1,8 @@
 // HTTP client for the 香港有格 one-shot bus alerts service.
 // Conforms strictly to PUT /v1/installations/{installId} and
 // PUT/GET/DELETE /v1/installations/{installId}/alerts/{alertId}.
+// Scheduled creation is PUT /v1/installations/{installId}/scheduled-alerts/{alertId}
+// and is never retried as an immediate alert.
 // Never logs installation secrets or APNs device tokens.
 import Foundation
 import Security
@@ -63,6 +65,8 @@ enum BusAlertAPIError: Error, Equatable {
     case pushUnavailable(message: String?)
     case upstreamUnavailable(message: String?)
     case notFound
+    /// Scheduled create path is missing or rejected. Must not be retried as an immediate alert.
+    case scheduleUnsupported(message: String?)
     case httpError(statusCode: Int, message: String?)
     case transportError(String)
     case invalidResponse
@@ -71,7 +75,8 @@ enum BusAlertAPIError: Error, Equatable {
         switch self {
         case .invalidCredentials, .conflict, .validationFailed, .rateLimited, .notFound:
             return true
-        case .pushUnavailable, .upstreamUnavailable, .transportError, .httpError, .invalidResponse, .notConfigured:
+        case .pushUnavailable, .upstreamUnavailable, .transportError, .httpError, .invalidResponse, .notConfigured,
+             .scheduleUnsupported:
             return false
         }
     }
@@ -103,6 +108,9 @@ enum BusAlertAPIError: Error, Equatable {
             return "九巴實時資料暫時未能連線，請稍後重試。"
         case .notFound:
             return "伺服器已無此提醒紀錄。"
+        case .scheduleUnsupported(let message):
+            if let message, !message.isEmpty { return message }
+            return "此伺服器未支援指定時段提醒，未改為即時提醒。"
         case .httpError(let code, let message):
             if let message, !message.isEmpty { return "\(message)（HTTP \(code)）" }
             return "伺服器回應異常（HTTP \(code)），請稍後再試。"
@@ -199,6 +207,49 @@ final class BusAlertAPIClient: Sendable {
         }
     }
 
+    // MARK: PUT /v1/installations/{installId}/scheduled-alerts/{alertId}
+
+    func armScheduledAlert(
+        credentials: BusAlertCredentials,
+        alertId: String,
+        target: BusAlertTarget,
+        leadMinutes: BusAlertLeadMinutes,
+        window: BusAlertNotifyWindow
+    ) async throws -> BusAlertRecord {
+        guard credentials.isValid else { throw BusAlertAPIError.invalidCredentials }
+        let url = scheduledAlertURL(installId: credentials.installId, alertId: alertId)
+        let body = ScheduledArmAlertBody(
+            stopId: target.stopId,
+            route: target.route,
+            direction: target.direction,
+            serviceType: target.serviceType,
+            stopSequence: target.stopSequence,
+            leadMinutes: leadMinutes.rawValue,
+            notifyFrom: BusAlertNotifyWindow.iso8601HongKong(window.notifyFrom),
+            notifyUntil: BusAlertNotifyWindow.iso8601HongKong(window.notifyUntil))
+
+        let req = try makeRequest(url: url, method: "PUT", credentials: credentials, body: body)
+        let (data, http) = try await perform(req)
+
+        switch http.statusCode {
+        case 200, 201:
+            let record = try decodeAlertRecord(from: data)
+            guard let schedule = record.schedule,
+                  record.id.lowercased() == alertId.lowercased(),
+                  record.matchesTargetKey(target.canonicalKey),
+                  record.leadMinutes == leadMinutes.rawValue,
+                  window.matchesWireWindow(schedule),
+                  abs(record.expiresAt.timeIntervalSince(schedule.notifyUntil)) < 1 else {
+                throw BusAlertAPIError.scheduleUnsupported(message: "伺服器未確認指定時段，未改為即時提醒。")
+            }
+            return record
+        case 404, 405:
+            throw BusAlertAPIError.scheduleUnsupported(message: nil)
+        default:
+            throw mapError(statusCode: http.statusCode, data: data)
+        }
+    }
+
     // MARK: GET /v1/installations/{installId}/alerts/{alertId}
 
     func getAlert(credentials: BusAlertCredentials, alertId: String) async throws -> BusAlertRecord {
@@ -247,6 +298,15 @@ final class BusAlertAPIClient: Sendable {
             .appendingPathComponent(alertId)
     }
 
+    private func scheduledAlertURL(installId: String, alertId: String) -> URL {
+        baseURL
+            .appendingPathComponent("v1")
+            .appendingPathComponent("installations")
+            .appendingPathComponent(installId)
+            .appendingPathComponent("scheduled-alerts")
+            .appendingPathComponent(alertId)
+    }
+
     private func makeRequest(url: URL, method: String, credentials: BusAlertCredentials) -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -288,6 +348,17 @@ final class BusAlertAPIClient: Sendable {
               let expiresAt = TransitService.parseISO8601(dto.expiresAt) else {
             throw BusAlertAPIError.invalidResponse
         }
+        let notifyFrom = try parseOptionalBound(dto.notifyFrom)
+        let notifyUntil = try parseOptionalBound(dto.notifyUntil)
+        if (notifyFrom == nil) != (notifyUntil == nil) {
+            throw BusAlertAPIError.invalidResponse
+        }
+        if let notifyFrom, let notifyUntil {
+            guard notifyFrom < notifyUntil,
+                  abs(expiresAt.timeIntervalSince(notifyUntil)) < 1 else {
+                throw BusAlertAPIError.invalidResponse
+            }
+        }
         return BusAlertRecord(
             id: dto.id,
             state: state,
@@ -297,7 +368,19 @@ final class BusAlertAPIClient: Sendable {
             direction: dto.direction.uppercased(),
             serviceType: dto.serviceType,
             stopSequence: dto.stopSequence,
-            leadMinutes: dto.leadMinutes)
+            leadMinutes: dto.leadMinutes,
+            notifyFrom: notifyFrom,
+            notifyUntil: notifyUntil)
+    }
+
+    private func parseOptionalBound(_ raw: String?) throws -> Date? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        guard let date = BusAlertNotificationPayload.parseOffsetAwareISO8601(trimmed) else {
+            throw BusAlertAPIError.invalidResponse
+        }
+        return date
     }
 
     private func mapError(statusCode: Int, data: Data) -> BusAlertAPIError {
@@ -343,6 +426,17 @@ final class BusAlertAPIClient: Sendable {
         let leadMinutes: Int
     }
 
+    private struct ScheduledArmAlertBody: Encodable {
+        let stopId: String
+        let route: String
+        let direction: String
+        let serviceType: Int
+        let stopSequence: Int?
+        let leadMinutes: Int
+        let notifyFrom: String
+        let notifyUntil: String
+    }
+
     private struct AlertResponseDTO: Decodable {
         let id: String
         let state: String
@@ -353,6 +447,28 @@ final class BusAlertAPIClient: Sendable {
         let serviceType: Int
         let stopSequence: Int?
         let leadMinutes: Int
+        let notifyFrom: String?
+        let notifyUntil: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, state, expiresAt, stopId, route, direction, serviceType, stopSequence, leadMinutes
+            case notifyFrom, notifyUntil
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            state = try c.decode(String.self, forKey: .state)
+            expiresAt = try c.decode(String.self, forKey: .expiresAt)
+            stopId = try c.decode(String.self, forKey: .stopId)
+            route = try c.decode(String.self, forKey: .route)
+            direction = try c.decode(String.self, forKey: .direction)
+            serviceType = try c.decode(Int.self, forKey: .serviceType)
+            stopSequence = try c.decodeIfPresent(Int.self, forKey: .stopSequence)
+            leadMinutes = try c.decodeIfPresent(Int.self, forKey: .leadMinutes) ?? BusAlertLeadMinutes.defaultValue.rawValue
+            notifyFrom = try c.decodeIfPresent(String.self, forKey: .notifyFrom)
+            notifyUntil = try c.decodeIfPresent(String.self, forKey: .notifyUntil)
+        }
     }
 
     private struct AlertStateProbe: Decodable {
