@@ -321,6 +321,127 @@ final class M2ServicesTests: XCTestCase {
         XCTAssertEqual(freshness.appStatusText(now: now), "舊資料 · 13:02")
     }
 
+    func testParseBusETARecoversUniqueRenumberedSequence() throws {
+        let now = ISO8601DateFormatter().date(from: "2026-07-17T13:00:00+08:00")!
+        let json = """
+        {"generated_timestamp":"2026-07-17T13:00:00+08:00","data":[
+          {"dir":"I","service_type":1,"seq":8,"eta":"2026-07-17T13:02:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"dir":"O","service_type":2,"seq":20,"eta":"2026-07-17T13:04:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"dir":"O","service_type":1,"seq":13,"eta":"2026-07-17T13:06:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"dir":"O","service_type":1,"seq":13,"eta":"2026-07-17T13:16:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"}
+        ]}
+        """.data(using: .utf8)!
+
+        // Saved stopSeq was 12 before timetable renumbering to 13. Only one distinct
+        // sequence (13) exists for dir=O, service_type=1, so parseBusETA recovers it
+        // without mixing dir=I or service_type=2.
+        let result = try XCTUnwrap(
+            TransitService.parseBusETAResult(json, dir: "O", serviceType: "1", seq: 12, now: now)
+        )
+        XCTAssertFalse(result.hasRepeatedSeq)
+        XCTAssertEqual(result.etas.minutes[0], 6)
+        XCTAssertEqual(result.etas.minutes[1], 16)
+        XCTAssertEqual(result.etas.minutes[2], DashProtocol.etaNA)
+    }
+
+    func testParseBusETAMatchesExactCircularVisitsAndRejectsAmbiguousOrEmptyMismatch() throws {
+        let now = ISO8601DateFormatter().date(from: "2026-07-17T13:00:00+08:00")!
+        let circularJSON = """
+        {"generated_timestamp":"2026-07-17T13:00:00+08:00","data":[
+          {"dir":"O","service_type":1,"seq":3,"eta":"2026-07-17T13:04:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"dir":"O","service_type":1,"seq":24,"eta":"2026-07-17T13:11:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"}
+        ]}
+        """.data(using: .utf8)!
+
+        // Exact matching keeps circular visits completely separate and flags hasRepeatedSeq.
+        let visit1 = try XCTUnwrap(
+            TransitService.parseBusETAResult(circularJSON, dir: "O", serviceType: "1", seq: 3, now: now)
+        )
+        XCTAssertTrue(visit1.hasRepeatedSeq)
+        XCTAssertEqual(visit1.etas.minutes[0], 4)
+        XCTAssertEqual(visit1.etas.minutes[1], DashProtocol.etaNA)
+
+        let visit2 = try XCTUnwrap(
+            TransitService.parseBusETAResult(circularJSON, dir: "O", serviceType: "1", seq: 24, now: now)
+        )
+        XCTAssertTrue(visit2.hasRepeatedSeq)
+        XCTAssertEqual(visit2.etas.minutes[0], 11)
+        XCTAssertEqual(visit2.etas.minutes[1], DashProtocol.etaNA)
+
+        // Ambiguous renumbered circular visits (old seq 12 vs actual {3, 24}) MUST return nil
+        // instead of mixing visits or returning a successful-empty ETAs.
+        XCTAssertNil(
+            TransitService.parseBusETA(circularJSON, dir: "O", serviceType: "1", seq: 12, now: now)
+        )
+
+        // No rows for requested direction+service with an explicit seq MUST also return nil
+        // so last-good cache is never overwritten with blank ETAs.
+        let wrongDirOnly = """
+        {"generated_timestamp":"2026-07-17T13:00:00+08:00","data":[
+          {"dir":"I","service_type":1,"seq":8,"eta":"2026-07-17T13:05:00+08:00"}
+        ]}
+        """.data(using: .utf8)!
+        XCTAssertNil(
+            TransitService.parseBusETA(wrongDirOnly, dir: "O", serviceType: "1", seq: 12, now: now)
+        )
+    }
+
+    func testCachedETAsIsolatesRepeatedVisitsAndPreservesGenericFallbackForUnique() throws {
+        let suiteName = "TransitServiceSeqCacheTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let params = ["op": "kmb", "stop": "STOP_CIRC", "route": "2A", "dir": "O", "serviceType": "1"]
+        let t1 = Date(timeIntervalSince1970: 1_784_264_400)
+        let t2 = Date(timeIntervalSince1970: 1_784_264_500)
+        let legacySample = TransitService.ETAs(minutes: [7, 15, DashProtocol.etaNA], flags: 0)
+        let visit3Sample = TransitService.ETAs(minutes: [4, DashProtocol.etaNA, DashProtocol.etaNA], flags: 0)
+        let visit24Sample = TransitService.ETAs(minutes: [11, DashProtocol.etaNA, DashProtocol.etaNA], flags: 0)
+
+        // Older unique cache stored under generic key remains readable via stopSeq fallback.
+        TransitService.writeCache(legacySample, params: params, stopSeq: nil, at: t1, defaults: defaults)
+        let fallbackHit = try XCTUnwrap(
+            TransitService.cachedETAs(params: params, stopSeq: 12, defaults: defaults)
+        )
+        XCTAssertEqual(fallbackHit.etas, legacySample)
+
+        // Writing a repeated circular visit (writeGenericAlias: false) isolates by stopSeq
+        // and clears any stale generic key so visits never cross-contaminate.
+        TransitService.writeCache(
+            visit3Sample, params: params, stopSeq: 3, writeGenericAlias: false, at: t2, defaults: defaults
+        )
+        XCTAssertNil(TransitService.cachedETAs(params: params, stopSeq: nil, defaults: defaults))
+        XCTAssertNil(TransitService.cachedETAs(params: params, stopSeq: 24, defaults: defaults))
+        XCTAssertEqual(
+            TransitService.cachedETAs(params: params, stopSeq: 3, defaults: defaults)?.etas,
+            visit3Sample
+        )
+
+        TransitService.writeCache(
+            visit24Sample, params: params, stopSeq: 24, writeGenericAlias: false, at: t2, defaults: defaults
+        )
+        XCTAssertEqual(
+            TransitService.cachedETAs(params: params, stopSeq: 3, defaults: defaults)?.etas,
+            visit3Sample
+        )
+        XCTAssertEqual(
+            TransitService.cachedETAs(params: params, stopSeq: 24, defaults: defaults)?.etas,
+            visit24Sample
+        )
+
+        // Writing a unique stop with writeGenericAlias: true keeps both seq-specific and generic keys
+        // so renumbered stopSeq lookups can still fall back to last-good cache.
+        let uniqueParams = ["op": "kmb", "stop": "STOP_UNIQ", "route": "1A", "dir": "O", "serviceType": "1"]
+        let uniqueSample = TransitService.ETAs(minutes: [5, 14, DashProtocol.etaNA], flags: 0)
+        TransitService.writeCache(
+            uniqueSample, params: uniqueParams, stopSeq: 12, writeGenericAlias: true, at: t2, defaults: defaults
+        )
+        XCTAssertEqual(
+            TransitService.cachedETAs(params: uniqueParams, stopSeq: 13, defaults: defaults)?.etas,
+            uniqueSample
+        )
+    }
+
     // MARK: Sushiro
 
     func testSushiroParseWaitAndStatusEdgeCases() throws {

@@ -8,16 +8,21 @@ import MapKit
 
 @MainActor
 final class KMBStopStore: ObservableObject {
+    typealias Fetcher = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
     @Published private(set) var stops: [TransitCatalog.KMBStop] = []
     @Published private(set) var isLoading = false
     @Published private(set) var loadError: String?
     @Published private(set) var lastSyncedAt: Date?
+    @Published private(set) var stopsRevision = 0
 
     private(set) var stopsById: [String: TransitCatalog.KMBStop] = [:]
 
     private static let endpoint = URL(string: "https://data.etabus.gov.hk/v1/transport/kmb/stop")!
     private static let cacheTTL: TimeInterval = 7 * 24 * 3600
     private var inFlightTask: Task<Void, Never>?
+    private let fetcher: Fetcher?
+    private let persistToDisk: Bool
 
     private struct CacheEnvelope: Codable {
         let savedAt: Date
@@ -29,8 +34,12 @@ final class KMBStopStore: ObservableObject {
             .appendingPathComponent("kmb_stops_v1.json")
     }
 
-    init() {
-        hydrateFromDisk()
+    init(fetcher: Fetcher? = nil, persistToDisk: Bool = true) {
+        self.fetcher = fetcher
+        self.persistToDisk = persistToDisk
+        if persistToDisk {
+            hydrateFromDisk()
+        }
     }
 
     /// Loads KMB stops from disk cache or network (coalesces concurrent callers).
@@ -54,7 +63,12 @@ final class KMBStopStore: ObservableObject {
             var req = URLRequest(url: Self.endpoint)
             req.timeoutInterval = 20
             do {
-                let (data, response) = try await URLSession.shared.data(for: req)
+                let (data, response): (Data, URLResponse)
+                if let fetcher = self.fetcher {
+                    (data, response) = try await fetcher(req)
+                } else {
+                    (data, response) = try await URLSession.shared.data(for: req)
+                }
                 if Task.isCancelled { return }
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     if self.stops.isEmpty { self.loadError = "無法載入九巴車站名單（HTTP \(http.statusCode)）" }
@@ -66,7 +80,9 @@ final class KMBStopStore: ObservableObject {
                     return
                 }
                 self.apply(parsed, syncedAt: Date())
-                self.saveToDisk(parsed)
+                if self.persistToDisk {
+                    self.saveToDisk(parsed)
+                }
             } catch {
                 if Task.isCancelled { return }
                 if self.stops.isEmpty {
@@ -166,6 +182,10 @@ final class KMBStopStore: ObservableObject {
         stops = newStops
         stopsById = Dictionary(uniqueKeysWithValues: newStops.map { ($0.id, $0) })
         lastSyncedAt = syncedAt
+        if !newStops.isEmpty {
+            loadError = nil
+        }
+        stopsRevision += 1
     }
 
     private func hydrateFromDisk() {

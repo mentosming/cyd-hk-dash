@@ -155,7 +155,8 @@ final class CityDataStore: ObservableObject {
         for card in config.cards(of: .transit) {
             for line in card.transitLines {
                 let k = line.etaKey
-                if transitETAs[k] == nil, let cached = TransitService.cachedETAs(params: line.params) {
+                if transitETAs[k] == nil,
+                   let cached = TransitService.cachedETAs(params: line.params, stopSeq: line.stopSeq) {
                     transitETAs[k] = cached.etas
                     transitFetchedAt[k] = cached.at
                     transitFallbackCache.insert(k)
@@ -169,7 +170,7 @@ final class CityDataStore: ObservableObject {
                     transitFetchedAt[k] = etas.dataTimestamp ?? now
                     transitFallbackCache.remove(k)
                     transitLast[k] = now
-                } else if let cached = TransitService.cachedETAs(params: line.params) {
+                } else if let cached = TransitService.cachedETAs(params: line.params, stopSeq: line.stopSeq) {
                     transitETAs[k] = cached.etas
                     transitFetchedAt[k] = cached.etas.dataTimestamp ?? cached.at
                     transitFallbackCache.insert(k)

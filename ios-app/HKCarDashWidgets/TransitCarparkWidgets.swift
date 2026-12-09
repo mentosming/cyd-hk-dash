@@ -152,7 +152,7 @@ struct TransitProvider: AppIntentTimelineProvider {
                 out.append(TransitWidgetLine(
                     label: line.label, etas: live,
                     observedAt: live.dataTimestamp ?? now, isFallbackCache: false))
-            } else if let cached = TransitService.cachedETAs(params: line.params) {
+            } else if let cached = TransitService.cachedETAs(params: line.params, stopSeq: line.stopSeq) {
                 out.append(TransitWidgetLine(
                     label: line.label, etas: cached.etas,
                     observedAt: cached.etas.dataTimestamp ?? cached.at, isFallbackCache: true))

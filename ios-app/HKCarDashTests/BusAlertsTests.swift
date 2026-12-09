@@ -263,12 +263,18 @@ final class BusAlertsTests: XCTestCase {
     }
 
     func testColdLaunchPendingRouteRestoredOnRouterAttachAndDeepLinksPreserved() {
+        let routeBuffer = BusAlertRouteBuffer()
+
+        // Cold launch: notification tap arrives before Router attaches
         let req = Router.BusStopFocusRequest(
             stopId: sampleStopId, route: "1A", dir: "O", serviceType: "2", stopSeq: 12)
-        BusAlertAppDelegate.enqueueOrDeliverFocus(req)
+        routeBuffer.enqueueOrDeliverFocus(req)
 
         let router = Router()
-        BusAlertAppDelegate.attachRouter(router)
+        XCTAssertEqual(router.tab, .dashboard)
+        XCTAssertNil(router.busFocusRequest)
+
+        routeBuffer.attachRouter(router)
         XCTAssertEqual(router.tab, .map)
         XCTAssertEqual(router.mapMode, .bus)
         XCTAssertEqual(router.busFocusRequest?.stopId, sampleStopId)
@@ -280,6 +286,36 @@ final class BusAlertsTests: XCTestCase {
         // Existing hkcardash://tab/<name> deep links still work
         router.open(URL(string: "hkcardash://tab/device")!)
         XCTAssertEqual(router.tab, .device)
+
+        // Warm delivery: notification tap arrives while Router is already attached
+        let warmStopId = "FEDCBA0987654321"
+        let warmReq = Router.BusStopFocusRequest(
+            stopId: warmStopId, route: "6C", dir: "I", serviceType: "1", stopSeq: 7)
+        routeBuffer.enqueueOrDeliverFocus(warmReq)
+        XCTAssertEqual(router.tab, .map)
+        XCTAssertEqual(router.mapMode, .bus)
+        XCTAssertEqual(router.busFocusRequest?.stopId, warmStopId)
+        XCTAssertEqual(router.busFocusRequest?.route, "6C")
+        XCTAssertEqual(router.busFocusRequest?.dir, "I")
+        XCTAssertEqual(router.busFocusRequest?.serviceType, "1")
+        XCTAssertEqual(router.busFocusRequest?.stopSeq, 7)
+
+        // Weak router release: pending request is buffered instead of discarded until next attach
+        let weakBuffer = BusAlertRouteBuffer()
+        do {
+            let ephemeralRouter = Router()
+            weakBuffer.attachRouter(ephemeralRouter)
+        }
+        weakBuffer.enqueueOrDeliverFocus(req)
+        let reattachedRouter = Router()
+        weakBuffer.attachRouter(reattachedRouter)
+        XCTAssertEqual(reattachedRouter.tab, .map)
+        XCTAssertEqual(reattachedRouter.mapMode, .bus)
+        XCTAssertEqual(reattachedRouter.busFocusRequest?.stopId, sampleStopId)
+        XCTAssertEqual(reattachedRouter.busFocusRequest?.route, "1A")
+        XCTAssertEqual(reattachedRouter.busFocusRequest?.dir, "O")
+        XCTAssertEqual(reattachedRouter.busFocusRequest?.serviceType, "2")
+        XCTAssertEqual(reattachedRouter.busFocusRequest?.stopSeq, 12)
 
         // Exact branch highlight matcher distinguishes dir, serviceType, and seq
         let mapModel = BusMapModel()

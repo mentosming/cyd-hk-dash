@@ -4,12 +4,12 @@
 import UIKit
 import UserNotifications
 
-final class BusAlertAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
-    @MainActor private static weak var attachedRouter: Router?
-    @MainActor private static var pendingFocusRequest: Router.BusStopFocusRequest?
+@MainActor
+final class BusAlertRouteBuffer {
+    private weak var attachedRouter: Router?
+    private var pendingFocusRequest: Router.BusStopFocusRequest?
 
-    @MainActor
-    static func attachRouter(_ router: Router) {
+    func attachRouter(_ router: Router) {
         attachedRouter = router
         if let pending = pendingFocusRequest {
             pendingFocusRequest = nil
@@ -17,13 +17,26 @@ final class BusAlertAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         }
     }
 
-    @MainActor
-    static func enqueueOrDeliverFocus(_ request: Router.BusStopFocusRequest) {
+    func enqueueOrDeliverFocus(_ request: Router.BusStopFocusRequest) {
         if let router = attachedRouter {
             router.openBusStop(request: request)
         } else {
             pendingFocusRequest = request
         }
+    }
+}
+
+final class BusAlertAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    @MainActor static let sharedRouteBuffer = BusAlertRouteBuffer()
+
+    @MainActor
+    static func attachRouter(_ router: Router) {
+        sharedRouteBuffer.attachRouter(router)
+    }
+
+    @MainActor
+    static func enqueueOrDeliverFocus(_ request: Router.BusStopFocusRequest) {
+        sharedRouteBuffer.enqueueOrDeliverFocus(request)
     }
 
     func application(

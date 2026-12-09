@@ -179,14 +179,18 @@ final class TransitService {
 
     // MARK: App Group last-good cache (widget fallback when a live fetch fails)
 
-    /// Stable key for a params set (order-independent).
-    static func key(for params: [String: String]) -> String {
-        params.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&")
+    /// Stable key for a params set (order-independent). Includes `seq` for KMB
+    /// when a positive stop sequence is provided so repeated circular visits stay distinct.
+    static func key(for params: [String: String], stopSeq: Int? = nil) -> String {
+        let base = params.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&")
+        if let stopSeq, stopSeq > 0, params["op"] == "kmb" {
+            return "\(base)&seq=\(stopSeq)"
+        }
+        return base
     }
 
-    static func cachedETAs(params: [String: String],
-                           defaults: UserDefaults = AppGroup.defaults) -> (etas: ETAs, at: Date)? {
-        let k = "transitEta_\(key(for: params))"
+    private static func readCacheEntry(forKey k: String,
+                                       defaults: UserDefaults) -> (etas: ETAs, at: Date)? {
         guard let data = defaults.data(forKey: k),
               let etas = try? JSONDecoder().decode(ETAs.self, from: data),
               let raw = defaults.object(forKey: "\(k)_at") as? NSNumber,
@@ -196,25 +200,66 @@ final class TransitService {
         return (etas, Date(timeIntervalSince1970: at))
     }
 
+    static func cachedETAs(params: [String: String],
+                           stopSeq: Int? = nil,
+                           allowGenericFallback: Bool = true,
+                           defaults: UserDefaults = AppGroup.defaults) -> (etas: ETAs, at: Date)? {
+        let primaryKey = "transitEta_\(key(for: params, stopSeq: stopSeq))"
+        if let hit = readCacheEntry(forKey: primaryKey, defaults: defaults) {
+            return hit
+        }
+        if allowGenericFallback, let stopSeq, stopSeq > 0, params["op"] == "kmb" {
+            let genericKey = "transitEta_\(key(for: params))"
+            return readCacheEntry(forKey: genericKey, defaults: defaults)
+        }
+        return nil
+    }
+
     static func writeCache(_ etas: ETAs, params: [String: String],
+                           stopSeq: Int? = nil,
+                           writeGenericAlias: Bool = false,
                            at: Date = Date(),
                            defaults: UserDefaults = AppGroup.defaults) {
-        let k = "transitEta_\(key(for: params))"
         let ts = at.timeIntervalSince1970
         guard ts.isFinite, ts > 0,
               let data = try? JSONEncoder().encode(etas) else { return }
-        defaults.set(data, forKey: k)
-        defaults.set(ts, forKey: "\(k)_at")
+        let primaryKey = "transitEta_\(key(for: params, stopSeq: stopSeq))"
+        defaults.set(data, forKey: primaryKey)
+        defaults.set(ts, forKey: "\(primaryKey)_at")
+
+        if let stopSeq, stopSeq > 0, params["op"] == "kmb" {
+            let genericKey = "transitEta_\(key(for: params))"
+            if writeGenericAlias {
+                defaults.set(data, forKey: genericKey)
+                defaults.set(ts, forKey: "\(genericKey)_at")
+            } else {
+                // Real repeated circular visit: clear any stale generic cache so
+                // distinct visits at the same stop never cross-contaminate.
+                defaults.removeObject(forKey: genericKey)
+                defaults.removeObject(forKey: "\(genericKey)_at")
+            }
+        }
     }
 
     /// Live fetch that also writes the last-good cache on success.
     func fetchAndCache(params: [String: String], stopSeq: Int? = nil, now: Date = Date()) async -> ETAs? {
-        guard let etas = await fetch(params: params, stopSeq: stopSeq, now: now) else { return nil }
-        Self.writeCache(etas, params: params, at: etas.dataTimestamp ?? now)
-        return etas
+        guard let result = await fetchWithMeta(params: params, stopSeq: stopSeq, now: now) else { return nil }
+        Self.writeCache(
+            result.etas,
+            params: params,
+            stopSeq: stopSeq,
+            writeGenericAlias: !result.hasRepeatedSeq,
+            at: result.etas.dataTimestamp ?? now)
+        return result.etas
     }
 
     func fetch(params: [String: String], stopSeq: Int? = nil, now: Date = Date()) async -> ETAs? {
+        await fetchWithMeta(params: params, stopSeq: stopSeq, now: now)?.etas
+    }
+
+    private func fetchWithMeta(params: [String: String],
+                               stopSeq: Int? = nil,
+                               now: Date = Date()) async -> (etas: ETAs, hasRepeatedSeq: Bool)? {
         switch params["op"] {
         case "kmb":
             guard let stop = params["stop"], let route = params["route"] else { return nil }
@@ -223,21 +268,22 @@ final class TransitService {
                 "https://data.etabus.gov.hk/v1/transport/kmb/eta/\(stop)/\(route)/\(st)")
             else { return nil }
             guard let data = await Self.get(url) else { return nil }
-            return Self.parseBusETA(data, dir: params["dir"] ?? "O", seq: stopSeq, now: now)
+            return Self.parseBusETAResult(data, dir: params["dir"] ?? "O", serviceType: st, seq: stopSeq, now: now)
         case "ctb":
             guard let stop = params["stop"], let route = params["route"] else { return nil }
             guard let url = URL(string:
                 "https://rt.data.gov.hk/v2/transport/citybus/eta/CTB/\(stop)/\(route)")
             else { return nil }
             guard let data = await Self.get(url) else { return nil }
-            return Self.parseBusETA(data, dir: params["dir"] ?? "O", seq: nil, now: now)
+            return Self.parseBusETAResult(data, dir: params["dir"] ?? "O", serviceType: nil, seq: nil, now: now)
         case "mtr":
             guard let line = params["line"], let sta = params["sta"] else { return nil }
             guard let url = URL(string: "https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php"
                 + "?line=\(line)&sta=\(sta)") else { return nil }
             guard let data = await Self.get(url) else { return nil }
-            return Self.parseMTR(data, line: line, sta: sta,
-                                 dir: params["dir"] ?? "UP", now: now)
+            guard let etas = Self.parseMTR(data, line: line, sta: sta,
+                                           dir: params["dir"] ?? "UP", now: now) else { return nil }
+            return (etas, false)
         default:
             return nil
         }
@@ -461,11 +507,60 @@ final class TransitService {
     /// KMB & CTB share the shape: {"data":[{dir:"O"|"I", eta: ISO8601?|null,
     /// rmk_tc, data_timestamp, ...}]}. Rejects genuinely expired samples (< -60s),
     /// retains absolute etaDates + upstream data_timestamp, and marks 原定班次.
-    static func parseBusETA(_ data: Data, dir: String, seq: Int? = nil, now: Date) -> ETAs? {
+    /// When `seq` is provided (> 0), matches exact `seq` first; if renumbered, recovers
+    /// only when the matching direction+service context has exactly one distinct actual
+    /// sequence, returning `nil` on no-match or ambiguous repeated circular visits.
+    static func parseBusETA(_ data: Data,
+                            dir: String,
+                            serviceType: String? = nil,
+                            seq: Int? = nil,
+                            now: Date) -> ETAs? {
+        parseBusETAResult(data, dir: dir, serviceType: serviceType, seq: seq, now: now)?.etas
+    }
+
+    static func parseBusETAResult(_ data: Data,
+                                  dir: String,
+                                  serviceType: String? = nil,
+                                  seq: Int? = nil,
+                                  now: Date) -> (etas: ETAs, hasRepeatedSeq: Bool)? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rows = root["data"] as? [[String: Any]] else { return nil }
         let wantDir = dir.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let wantST: String? = {
+            guard let raw = serviceType?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { return nil }
+            return raw
+        }()
         let generatedTs = parseISO8601(root["generated_timestamp"] as? String)
+
+        let contextRows = rows.filter { row in
+            guard ((row["dir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()) == wantDir else {
+                return false
+            }
+            if let wantST, row["service_type"] != nil {
+                return parseServiceType(row["service_type"]) == wantST
+            }
+            return true
+        }
+
+        let distinctSeqs = Set(contextRows.compactMap { parseInt($0["seq"]) }.filter { $0 > 0 })
+        let hasRepeatedSeq = distinctSeqs.count > 1
+
+        let targetRows: [[String: Any]]
+        if let wantSeq = seq, wantSeq > 0 {
+            let exactRows = contextRows.filter { parseInt($0["seq"]) == wantSeq }
+            if !exactRows.isEmpty {
+                targetRows = exactRows
+            } else if distinctSeqs.count == 1, let soleSeq = distinctSeqs.first {
+                targetRows = contextRows.filter { parseInt($0["seq"]) == soleSeq }
+            } else {
+                // No matching row or ambiguous repeated circular visits — never stamp
+                // a no-match as successful empty or overwrite last-good cache.
+                return nil
+            }
+        } else {
+            targetRows = contextRows
+        }
 
         var out = ETAs()
         var dates: [Date?] = [nil, nil, nil]
@@ -478,13 +573,7 @@ final class TransitService {
         var anyDate = false
         var anyRemark = false
 
-        for row in rows {
-            guard ((row["dir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()) == wantDir else {
-                continue
-            }
-            if let wantSeq = seq, wantSeq > 0, let rowSeq = parseInt(row["seq"]), rowSeq != wantSeq {
-                continue
-            }
+        for row in targetRows {
             if let rowTs = parseISO8601(row["data_timestamp"] as? String) {
                 oldestTs = oldestTs.map { min($0, rowTs) } ?? rowTs
             }
@@ -542,7 +631,7 @@ final class TransitService {
         if schedMask != 0 { out.scheduledMask = schedMask }
         if anyRemark { out.remarks = remarks }
         out.dataTimestamp = oldestTs ?? generatedTs
-        return out
+        return (out, hasRepeatedSeq)
     }
 
     /// MTR: {"status":1,"data":{"LINE-STA":{"UP":[{"time":"yyyy-MM-dd HH:mm:ss"}],

@@ -20,6 +20,7 @@ struct BusMapScreen: View {
     @EnvironmentObject var coordinator: DashCoordinator
     @EnvironmentObject var router: Router
     @EnvironmentObject var busAlerts: BusAlertManager
+    @ObservedObject var stopStore: KMBStopStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @StateObject private var model = BusMapModel()
@@ -33,8 +34,6 @@ struct BusMapScreen: View {
     @State private var lastHandledFocusToken: UUID?
     @State private var now = Date()
     @FocusState private var searchFocused: Bool
-
-    private var stopStore: KMBStopStore { coordinator.kmbStopStore }
 
     private var etaTaskKey: String {
         "\(model.selectedStop?.id ?? "")#\(model.etaReloadNonce)"
@@ -70,12 +69,19 @@ struct BusMapScreen: View {
             .navigationTitle("九巴巴士站")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("九巴巴士站")
+                        .font(Brand.displayExtraBold(17, relativeTo: .headline))
+                        .foregroundStyle(Brand.inkNavy)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         if model.selectedStop != nil {
                             model.etaReloadNonce += 1
                         } else {
-                            Task { await stopStore.loadIfNeeded(force: true) }
+                            Task { await reloadStops(force: true) }
                         }
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -100,9 +106,7 @@ struct BusMapScreen: View {
             }
             .task {
                 dashboardConfig = DashboardConfig.current
-                await stopStore.loadIfNeeded()
-                model.stopsRevision += 1
-                applyPendingBusFocusIfReady()
+                await reloadStops(force: false)
                 if !routesLoaded {
                     routeVariants = await TransitCatalog.kmbRouteVariants()
                     routesLoaded = true
@@ -114,8 +118,8 @@ struct BusMapScreen: View {
             .onChange(of: router.busFocusRequest) { _, _ in
                 applyPendingBusFocusIfReady()
             }
-            .onChange(of: stopStore.stops.count) { _, _ in
-                model.stopsRevision += 1
+            .onChange(of: stopStore.stopsRevision) { _, newRevision in
+                model.stopsRevision = max(model.stopsRevision + 1, newRevision)
                 applyPendingBusFocusIfReady()
             }
             .onAppear {
@@ -454,14 +458,17 @@ struct BusMapScreen: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let board = model.stopBoard, !board.routes.isEmpty {
             let dupRoutes = duplicateRouteCounts(board.routes)
+            let branchCounts = sameStopBranchCounts(board.routes)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(board.routes) { item in
+                            let branchKey = "\(item.branch.route)|\(item.branch.dir)|\(item.branch.serviceType)"
                             routeBoardRow(
                                 stop: stop,
                                 item: item,
                                 showBranchDisambiguator: (dupRoutes[item.branch.route] ?? 0) > 1,
+                                isUniqueAtStop: (branchCounts[branchKey] ?? 0) == 1,
                                 isHighlighted: model.matchesHighlight(item.branch))
                             .id(item.id)
                         }
@@ -506,10 +513,20 @@ struct BusMapScreen: View {
         return counts
     }
 
+    private func sameStopBranchCounts(_ routes: [KMBStopBoardRoute]) -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for r in routes {
+            let key = "\(r.branch.route)|\(r.branch.dir)|\(r.branch.serviceType)"
+            counts[key, default: 0] += 1
+        }
+        return counts
+    }
+
     private func routeBoardRow(
         stop: TransitCatalog.KMBStop,
         item: KMBStopBoardRoute,
         showBranchDisambiguator: Bool,
+        isUniqueAtStop: Bool,
         isHighlighted: Bool
     ) -> some View {
         let alreadyAdded = dashboardConfig.containsKMBChoice(
@@ -517,7 +534,8 @@ struct BusMapScreen: View {
             route: item.branch.route,
             dir: item.branch.dir,
             serviceType: item.branch.serviceType,
-            seq: item.branch.seq > 0 ? item.branch.seq : nil)
+            seq: item.branch.seq > 0 ? item.branch.seq : nil,
+            isUniqueAtStop: isUniqueAtStop)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 10) {
@@ -603,7 +621,7 @@ struct BusMapScreen: View {
                 }
 
                 Button {
-                    addRouteToToday(stop: stop, item: item)
+                    addRouteToToday(stop: stop, item: item, isUniqueAtStop: isUniqueAtStop)
                 } label: {
                     Label(alreadyAdded ? "已在今日" : "加到今日",
                           systemImage: alreadyAdded ? "checkmark.circle.fill" : "plus.circle.fill")
@@ -740,7 +758,7 @@ struct BusMapScreen: View {
                     .foregroundStyle(Brand.vermilion)
                     .padding(.top, 4)
                 Button("重試載入車站") {
-                    Task { await stopStore.loadIfNeeded(force: true) }
+                    Task { await reloadStops(force: true) }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Brand.kmbRed)
@@ -757,6 +775,12 @@ struct BusMapScreen: View {
             fetchedAt: model.stopBoard?.sourceTimestamp ?? model.stopBoard?.fetchedAt,
             isFallbackCache: false,
             loadAttempted: !model.isLoadingETA)
+    }
+
+    private func reloadStops(force: Bool) async {
+        await stopStore.loadIfNeeded(force: force)
+        model.stopsRevision = max(model.stopsRevision + 1, stopStore.stopsRevision)
+        applyPendingBusFocusIfReady()
     }
 
     private func selectAndFocusStop(
@@ -820,7 +844,9 @@ struct BusMapScreen: View {
         }
     }
 
-    private func addRouteToToday(stop: TransitCatalog.KMBStop, item: KMBStopBoardRoute) {
+    private func addRouteToToday(stop: TransitCatalog.KMBStop,
+                                 item: KMBStopBoardRoute,
+                                 isUniqueAtStop: Bool) {
         var cfg = DashboardConfig.current
         let result = cfg.upsertKMBTransitCard(
             stopId: stop.id,
@@ -829,7 +855,8 @@ struct BusMapScreen: View {
             dir: item.branch.dir,
             serviceType: item.branch.serviceType,
             destTc: item.destTc,
-            seq: item.branch.seq > 0 ? item.branch.seq : nil)
+            seq: item.branch.seq > 0 ? item.branch.seq : nil,
+            isUniqueAtStop: isUniqueAtStop)
         cfg.save()
         dashboardConfig = cfg
         WidgetCenter.shared.reloadAllTimelines()
@@ -1057,7 +1084,7 @@ private struct BusStopMapView: UIViewRepresentable {
     static let maxVisibleStops = 220
 
     @ObservedObject var model: BusMapModel
-    let stopStore: KMBStopStore
+    @ObservedObject var stopStore: KMBStopStore
 
     func makeCoordinator() -> Coord {
         Coord(model: model, stopStore: stopStore)
@@ -1088,9 +1115,9 @@ private struct BusStopMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
-        context.coordinator.applyStopsIfChanged()
-        context.coordinator.applySelectionStyleIfChanged()
-        context.coordinator.applyFocusIfNeeded()
+        let focused = context.coordinator.applyFocusIfNeeded()
+        context.coordinator.applyStopsIfChanged(skipSync: focused)
+        context.coordinator.applySelectionStyleIfChanged(skipSync: focused)
     }
 
     final class Coord: NSObject, MKMapViewDelegate {
@@ -1100,6 +1127,7 @@ private struct BusStopMapView: UIViewRepresentable {
 
         private var shownIDs = Set<String>()
         private var lastStopsRevision = -1
+        private var lastStoreRevision = -1
         private var lastSelectedStopID: String?
         private var lastFocusToken: UUID?
 
@@ -1119,17 +1147,24 @@ private struct BusStopMapView: UIViewRepresentable {
             syncAnnotations(in: mapView)
         }
 
-        func applyStopsIfChanged() {
-            guard lastStopsRevision != model.stopsRevision, let map else { return }
-            lastStopsRevision = model.stopsRevision
-            syncAnnotations(in: map)
+        func applyStopsIfChanged(skipSync: Bool = false) {
+            let modelRev = model.stopsRevision
+            let storeRev = stopStore.stopsRevision
+            guard (lastStopsRevision != modelRev || lastStoreRevision != storeRev), let map else { return }
+            lastStopsRevision = modelRev
+            lastStoreRevision = storeRev
+            if !skipSync {
+                syncAnnotations(in: map)
+            }
         }
 
-        func applySelectionStyleIfChanged() {
+        func applySelectionStyleIfChanged(skipSync: Bool = false) {
             let currentID = model.selectedStop?.id
             guard currentID != lastSelectedStopID, let map else { return }
             lastSelectedStopID = currentID
-            syncAnnotations(in: map)
+            if !skipSync {
+                syncAnnotations(in: map)
+            }
             for case let ann as KMBStopAnnotation in map.annotations {
                 let isSelected = ann.stop.id == currentID
                 ann.isSelectedStop = isSelected
@@ -1139,23 +1174,37 @@ private struct BusStopMapView: UIViewRepresentable {
             }
         }
 
-        func applyFocusIfNeeded() {
-            guard let f = model.focusRequest, f.token != lastFocusToken, let map else { return }
+        @discardableResult
+        func applyFocusIfNeeded() -> Bool {
+            guard let f = model.focusRequest, f.token != lastFocusToken, let map else { return false }
             lastFocusToken = f.token
-            map.setRegion(MKCoordinateRegion(
+            let target = MKCoordinateRegion(
                 center: CLLocationCoordinate2D(latitude: f.lat, longitude: f.lng),
                 latitudinalMeters: 700,
-                longitudinalMeters: 700), animated: true)
+                longitudinalMeters: 700)
+            map.setRegion(target, animated: true)
+            syncAnnotations(in: map, regionOverride: target)
+            return true
         }
 
-        private func syncAnnotations(in map: MKMapView) {
+        private func syncAnnotations(in map: MKMapView, regionOverride: MKCoordinateRegion? = nil) {
             guard !stopStore.stops.isEmpty else { return }
-            let region = map.region
-            let widthM = map.visibleMapRect.width
-                * MKMetersPerMapPointAtLatitude(region.center.latitude)
+            let region = regionOverride ?? map.region
+            let widthM: CLLocationDistance
+            if let override = regionOverride {
+                widthM = override.span.longitudeDelta * 111_320 * cos(override.center.latitude * .pi / 180)
+            } else {
+                widthM = map.visibleMapRect.width
+                    * MKMetersPerMapPointAtLatitude(region.center.latitude)
+            }
             let tooWide = !widthM.isFinite || widthM > BusStopMapView.maxVisibleWidthM
             if model.tooZoomedOut != tooWide {
-                model.tooZoomedOut = tooWide
+                let model = self.model
+                Task { @MainActor in
+                    if model.tooZoomedOut != tooWide {
+                        model.tooZoomedOut = tooWide
+                    }
+                }
             }
 
             let selectedID = model.selectedStop?.id
