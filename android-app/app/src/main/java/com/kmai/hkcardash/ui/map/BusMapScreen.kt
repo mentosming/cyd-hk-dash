@@ -66,6 +66,9 @@ import com.kmai.hkcardash.ui.alerts.BusAlertBellIconButton
 import com.kmai.hkcardash.ui.theme.HkPalette
 import com.kmai.hkcardash.ui.theme.YaugakDisplayFontFamily
 import com.kmai.hkcardash.ui.today.BusMapUiState
+import com.kmai.hkcardash.ui.today.mapRouteRemarkText
+import com.kmai.hkcardash.ui.today.mapSecondaryArrivalsText
+import com.kmai.hkcardash.ui.today.matchingStopEtaSnapshot
 
 private val MAP_QUICK_ROUTES = listOf("1A", "6", "968", "270A", "296D", "74X")
 
@@ -501,10 +504,14 @@ private fun BusMapBoardPane(
 
             mapState.selectedStop != null -> {
                 val stop = mapState.selectedStop
+                val matchingSnapshot = matchingStopEtaSnapshot(
+                    selectedStop = stop,
+                    snapshot = mapState.stopEtaSnapshot,
+                )
                 item(key = "selected_stop_header") {
                     SelectedStopHeaderCard(
                         stop = stop,
-                        fetchedAtEpochMillis = mapState.stopEtaSnapshot?.fetchedAtEpochMillis,
+                        fetchedAtEpochMillis = matchingSnapshot?.fetchedAtEpochMillis,
                         nowEpochMillis = nowEpochMillis,
                         isLoading = mapState.isLoadingStopEta,
                         onRefresh = onRefreshStopEta,
@@ -579,24 +586,27 @@ private fun BusMapBoardPane(
                     }
                 }
 
-                val routesAtStop = mapState.stopEtaSnapshot?.routes.orEmpty()
+                val routesAtStop = matchingSnapshot?.routes
+                    ?.filter { it.stopId.trim() == stop.stopId.trim() }
+                    .orEmpty()
                 if (mapState.isLoadingStopEta && routesAtStop.isEmpty()) {
                     item(key = "stop_eta_loading") {
                         BoardLoadingRow("正在查詢此站全部路線實時到站…")
                     }
                 } else if (routesAtStop.isEmpty()) {
-                    item(key = "stop_eta_empty") {
-                        EmptyBoardNotice("此站暫時未有返回九巴實時班次（可能已過尾班車或未到頭班車）。")
+                    if (mapState.stopEtaError == null) {
+                        item(key = "stop_eta_empty") {
+                            EmptyBoardNotice("此站暫時未有返回九巴實時班次（可能已過尾班車或未到頭班車）。")
+                        }
                     }
-                } else {
-                    val snapshot = mapState.stopEtaSnapshot!!
+                } else if (matchingSnapshot != null) {
                     items(routesAtStop, key = { "sre_${stop.stopId}_${it.key}" }) { stopRoute ->
                         val evaluated = EtaEvaluator.evaluateStopRoute(
                             stopRoute = stopRoute,
                             stopNameTc = stop.nameTc,
                             stopNameEn = stop.nameEn,
-                            fetchedAtEpochMillis = snapshot.fetchedAtEpochMillis,
-                            generatedAtEpochMillis = snapshot.generatedAtEpochMillis,
+                            fetchedAtEpochMillis = matchingSnapshot.fetchedAtEpochMillis,
+                            generatedAtEpochMillis = matchingSnapshot.generatedAtEpochMillis,
                             nowEpochMillis = nowEpochMillis,
                         )
                         val candidateKey = stopRoute.toSelection(stop.nameTc, stop.nameEn).selectionKey
@@ -1024,9 +1034,7 @@ private fun StopRouteEtaCard(
                         }
                     }
 
-                    val nextTwoText = evaluated.secondaryArrivals.joinToString(" · ") { next ->
-                        if (next.isArriving) "即將" else "${next.minutes}分"
-                    }
+                    val nextTwoText = mapSecondaryArrivalsText(evaluated)
                     if (nextTwoText.isNotEmpty()) {
                         Text(
                             text = "下兩班 $nextTwoText",
@@ -1039,8 +1047,7 @@ private fun StopRouteEtaCard(
             }
 
             // Show operator remark (`原定班次` etc.) independently of whether ETA exists
-            val remarkText = evaluated.primaryArrival?.remarkTc?.takeIf { it.isNotBlank() }
-                ?: evaluated.scheduledRemarks.firstOrNull()?.remarkTc?.takeIf { it.isNotBlank() }
+            val remarkText = mapRouteRemarkText(evaluated)
             if (remarkText != null) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
