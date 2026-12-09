@@ -42,7 +42,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.kmai.hkcardash.domain.KmbDeepLink
 import com.kmai.hkcardash.ui.alerts.BusAlertBottomSheet
-import com.kmai.hkcardash.ui.map.BusMapScreen
+import com.kmai.hkcardash.ui.map.BusMapTab
 import com.kmai.hkcardash.ui.theme.HkCarDashTheme
 import com.kmai.hkcardash.ui.theme.HkPalette
 import com.kmai.hkcardash.ui.today.AppDestination
@@ -252,7 +252,7 @@ private fun DestinationContent(
             )
         }
         AppDestination.MAP -> {
-            BusMapScreen(
+            BusMapTab(
                 mapState = state.busMap,
                 persistedSelection = state.persistedSelection,
                 alertsByTargetKey = state.alertsByTargetKey,
@@ -278,6 +278,7 @@ private fun DestinationContent(
                 onOpenStopRouteAlert = viewModel::openAlertSheetForStopRoute,
                 onOpenRouteStopAlert = viewModel::openAlertSheetForRouteStop,
                 onGoToTodayTab = { viewModel.selectDestination(AppDestination.TODAY) },
+                consumeKmbFocus = viewModel::consumeKmbExternalFocus,
                 modifier = modifier,
             )
         }

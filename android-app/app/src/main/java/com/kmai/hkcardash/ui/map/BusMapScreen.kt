@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kmai.hkcardash.alerts.BusAlertRecord
+import com.kmai.hkcardash.data.bus.BusOperator
 import com.kmai.hkcardash.data.kmb.KmbRouteOption
 import com.kmai.hkcardash.data.kmb.KmbRouteStop
 import com.kmai.hkcardash.data.kmb.KmbSelection
@@ -93,6 +94,7 @@ fun BusMapScreen(
     onOpenStopRouteAlert: (KmbStopRouteEta, KmbStopInfo) -> Unit,
     onOpenRouteStopAlert: (KmbRouteOption, KmbRouteStop) -> Unit,
     onGoToTodayTab: () -> Unit,
+    lwbOnlyStopIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(
@@ -106,6 +108,7 @@ fun BusMapScreen(
             Row(modifier = Modifier.fillMaxSize()) {
                 BusMapCanvasPane(
                     mapState = mapState,
+                    lwbOnlyStopIds = lwbOnlyStopIds,
                     onSearchQueryChange = onSearchQueryChange,
                     onCameraIdle = onCameraIdle,
                     onJumpToPreset = onJumpToPreset,
@@ -137,6 +140,7 @@ fun BusMapScreen(
                     onOpenStopRouteAlert = onOpenStopRouteAlert,
                     onOpenRouteStopAlert = onOpenRouteStopAlert,
                     onGoToTodayTab = onGoToTodayTab,
+                    lwbOnlyStopIds = lwbOnlyStopIds,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -147,6 +151,7 @@ fun BusMapScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 BusMapCanvasPane(
                     mapState = mapState,
+                    lwbOnlyStopIds = lwbOnlyStopIds,
                     onSearchQueryChange = onSearchQueryChange,
                     onCameraIdle = onCameraIdle,
                     onJumpToPreset = onJumpToPreset,
@@ -176,6 +181,7 @@ fun BusMapScreen(
                     onOpenStopRouteAlert = onOpenStopRouteAlert,
                     onOpenRouteStopAlert = onOpenRouteStopAlert,
                     onGoToTodayTab = onGoToTodayTab,
+                    lwbOnlyStopIds = lwbOnlyStopIds,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(0.54f),
@@ -188,6 +194,7 @@ fun BusMapScreen(
 @Composable
 private fun BusMapCanvasPane(
     mapState: BusMapUiState,
+    lwbOnlyStopIds: Set<String>,
     onSearchQueryChange: (String) -> Unit,
     onCameraIdle: (lat: Double, lng: Double) -> Unit,
     onJumpToPreset: (lat: Double, lng: Double, zoom: Double) -> Unit,
@@ -196,7 +203,9 @@ private fun BusMapCanvasPane(
 ) {
     Box(modifier = modifier) {
         LandsdBusMapView(
-            nearbyStops = mapState.nearbyStops,
+            nearbyStops = mapState.nearbyStops.filter { near ->
+                keepLegacyKmbStop(near.stop, mapState, lwbOnlyStopIds)
+            },
             routeStops = mapState.routeStops,
             selectedStop = mapState.selectedStop,
             cameraRequest = mapState.cameraRequest,
@@ -354,6 +363,7 @@ private fun BusMapBoardPane(
     onOpenStopRouteAlert: (KmbStopRouteEta, KmbStopInfo) -> Unit,
     onOpenRouteStopAlert: (KmbRouteOption, KmbRouteStop) -> Unit,
     onGoToTodayTab: () -> Unit,
+    lwbOnlyStopIds: Set<String>,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -439,8 +449,12 @@ private fun BusMapBoardPane(
 
         when {
             mapState.searchQuery.isNotBlank() -> {
-                val routes = mapState.matchingRoutes
-                val stops = mapState.matchingStops
+                val routes = mapState.matchingRoutes.filter {
+                    keepLegacyKmbRoute(it.route, mapState.focusedTargetKey)
+                }
+                val stops = mapState.matchingStops.filter {
+                    keepLegacyKmbStop(it.stop, mapState, lwbOnlyStopIds)
+                }
 
                 if (routes.isNotEmpty()) {
                     item(key = "search_routes_hdr") {
@@ -588,6 +602,7 @@ private fun BusMapBoardPane(
 
                 val routesAtStop = matchingSnapshot?.routes
                     ?.filter { it.stopId.trim() == stop.stopId.trim() }
+                    ?.filter { keepLegacyKmbRoute(it.route, mapState.focusedTargetKey) }
                     .orEmpty()
                 if (mapState.isLoadingStopEta && routesAtStop.isEmpty()) {
                     item(key = "stop_eta_loading") {
@@ -635,7 +650,9 @@ private fun BusMapBoardPane(
 
             mapState.inspectedRouteCode != null -> {
                 val routeCode = mapState.inspectedRouteCode
-                val directions = mapState.directionsForInspectedRoute
+                val directions = mapState.directionsForInspectedRoute.filter {
+                    keepLegacyKmbRoute(it.route, mapState.focusedTargetKey)
+                }
                 val activeDir = mapState.inspectedDirection
 
                 item(key = "route_header") {
@@ -842,7 +859,12 @@ private fun BusMapBoardPane(
                         EmptyBoardNotice("拖動地圖或點按上方地區按鈕即可瀏覽附近九巴車站。")
                     }
                 } else {
-                    items(mapState.nearbyStops.take(30), key = { "near_${it.stop.stopId}" }) { item ->
+                    items(
+                        mapState.nearbyStops.filter { near ->
+                            keepLegacyKmbStop(near.stop, mapState, lwbOnlyStopIds)
+                        }.take(30),
+                        key = { "near_${it.stop.stopId}" },
+                    ) { item ->
                         StopDirectoryRow(
                             stop = item.stop,
                             distanceMeters = item.distanceMeters,
@@ -1269,3 +1291,22 @@ private fun EmptyBoardNotice(message: String) {
 
 private fun shortStopId(stopId: String): String =
     if (stopId.length <= 6) stopId else "…${stopId.takeLast(6)}"
+
+/** Legacy 九巴 branch hides LWB route numbers unless a KMB deep link is focused on that route. */
+internal fun keepLegacyKmbRoute(route: String, focusedTargetKey: String?): Boolean {
+    if (!BusOperator.isLongWinRoute(route)) return true
+    val key = focusedTargetKey?.uppercase() ?: return false
+    return key.contains(":${route.trim().uppercase()}:")
+}
+
+internal fun keepLegacyKmbStop(
+    stop: KmbStopInfo,
+    mapState: BusMapUiState,
+    lwbOnlyStopIds: Set<String>,
+): Boolean {
+    if (mapState.selectedStop?.stopId == stop.stopId) return true
+    if (mapState.focusedTargetKey?.uppercase()?.contains(":${stop.stopId.trim().uppercase()}") == true) {
+        return true
+    }
+    return stop.stopId !in lwbOnlyStopIds
+}
