@@ -658,6 +658,7 @@ private fun HeroEtaBandContent(
                 }
                 else -> {
                     val primary = evaluated.primaryArrival
+                    val arrivalMix = classifyTimedArrivals(evaluated)
                     if (primary != null) {
                         Row(verticalAlignment = Alignment.Bottom) {
                             if (primary.isArriving) {
@@ -694,15 +695,17 @@ private fun HeroEtaBandContent(
                                     containerColor = HkPalette.PaleSalmonChip,
                                     contentColor = HkPalette.DarkInk,
                                 )
+                            } else if (!evaluated.isDemo && arrivalMix == TimedArrivalMix.MIXED) {
+                                Spacer(Modifier.width(8.dp))
+                                HeroMetaTag(
+                                    text = "實時",
+                                    containerColor = HkPalette.LiveJadeTint,
+                                    contentColor = HkPalette.LiveJade,
+                                )
                             }
                         }
                     }
-                    val statusCaption = when (evaluated.status) {
-                        EtaStatus.LIVE -> "實時 · 最後更新 ${HkTimeFormat.formatClockHms(evaluated.fetchedAtEpochMillis)}"
-                        EtaStatus.STALE -> "資料可能過時 · 更新 ${HkTimeFormat.formatClockHms(evaluated.fetchedAtEpochMillis)}"
-                        EtaStatus.DEMO -> "示範數據 · 非實時"
-                        else -> ""
-                    }
+                    val statusCaption = heroStatusCaption(evaluated)
                     if (statusCaption.isNotEmpty()) {
                         Text(
                             text = statusCaption,
@@ -716,6 +719,7 @@ private fun HeroEtaBandContent(
         }
 
         if (evaluated != null && evaluated.secondaryArrivals.isNotEmpty()) {
+            val arrivalMix = classifyTimedArrivals(evaluated)
             Column(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -728,19 +732,37 @@ private fun HeroEtaBandContent(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     evaluated.secondaryArrivals.forEach { next ->
+                        val chipTag = secondaryChipTag(
+                            arrival = next,
+                            mix = arrivalMix,
+                            isDemo = evaluated.isDemo,
+                        )
+                        val isScheduledChip = !evaluated.isDemo && next.isScheduledRemark
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = HkPalette.PaleSalmonChip,
+                            color = if (isScheduledChip) HkPalette.WarmStone else HkPalette.PaleSalmonChip,
                             border = BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.35f)),
                         ) {
-                            Text(
-                                text = if (next.isArriving) "即將" else "${next.minutes} 分",
+                            Column(
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                fontFamily = YaugakDisplayFontFamily,
-                                color = HkPalette.DarkInk,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.sp,
-                            )
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = if (next.isArriving) "即將" else "${next.minutes} 分",
+                                    fontFamily = YaugakDisplayFontFamily,
+                                    color = HkPalette.DarkInk,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                )
+                                if (chipTag != null) {
+                                    Text(
+                                        text = chipTag,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isScheduledChip) HkPalette.MutedInk else HkPalette.LiveJade,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -856,8 +878,14 @@ private fun DeparturesDetailCard(
                     )
                 }
                 evaluated.upcoming.isNotEmpty() -> {
+                    val arrivalMix = classifyTimedArrivals(evaluated)
                     evaluated.upcoming.forEachIndexed { index, arrival ->
-                        ArrivalDetailRow(index = index + 1, arrival = arrival)
+                        ArrivalDetailRow(
+                            index = index + 1,
+                            arrival = arrival,
+                            mix = arrivalMix,
+                            isDemo = evaluated.isDemo,
+                        )
                         if (index < evaluated.upcoming.lastIndex) {
                             HorizontalDivider(
                                 modifier = Modifier.padding(vertical = 8.dp),
@@ -917,7 +945,18 @@ private fun DeparturesDetailCard(
 }
 
 @Composable
-private fun ArrivalDetailRow(index: Int, arrival: ComputedArrival) {
+private fun ArrivalDetailRow(
+    index: Int,
+    arrival: ComputedArrival,
+    mix: TimedArrivalMix,
+    isDemo: Boolean,
+) {
+    val rowBadge = arrivalRowBadge(
+        arrival = arrival,
+        mix = mix,
+        isDemo = isDemo,
+    )
+    val extraRemark = arrival.remarkTc.trim().takeIf { it.isNotEmpty() && it != rowBadge }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -936,15 +975,35 @@ private fun ArrivalDetailRow(index: Int, arrival: ComputedArrival) {
         }
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "預計 ${HkTimeFormat.formatClockHm(arrival.arrivalEpochMillis)} 到站",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = HkPalette.DarkInk,
-            )
-            if (arrival.remarkTc.isNotBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    text = arrival.remarkTc,
+                    text = "預計 ${HkTimeFormat.formatClockHm(arrival.arrivalEpochMillis)} 到站",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = HkPalette.DarkInk,
+                )
+                if (rowBadge != null) {
+                    val isScheduledRow = arrival.isScheduledRemark
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isScheduledRow) HkPalette.WarmStone else HkPalette.LiveJadeTint,
+                    ) {
+                        Text(
+                            text = rowBadge,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isScheduledRow) HkPalette.DarkInk else HkPalette.LiveJade,
+                        )
+                    }
+                }
+            }
+            if (extraRemark != null) {
+                Text(
+                    text = extraRemark,
                     fontSize = 12.sp,
                     color = HkPalette.MutedInk,
                 )
@@ -961,23 +1020,22 @@ private fun ArrivalDetailRow(index: Int, arrival: ComputedArrival) {
 
 @Composable
 private fun StatusPill(evaluated: EvaluatedEta?, isRefreshing: Boolean) {
-    val (label, bg, fg) = when {
-        isRefreshing -> Triple("更新中…", HkPalette.TrafficBlueTint, HkPalette.TrafficBlueDeep)
-        evaluated == null -> Triple("未知", HkPalette.ExpiredSlateTint, HkPalette.ExpiredSlate)
-        evaluated.status == EtaStatus.LIVE -> Triple("實時", HkPalette.LiveJadeTint, HkPalette.LiveJade)
-        evaluated.status == EtaStatus.STALE -> Triple("可能過時", HkPalette.StaleAmberTint, HkPalette.StaleAmber)
-        evaluated.status == EtaStatus.EXPIRED -> Triple("已過期", HkPalette.ExpiredSlateTint, HkPalette.ExpiredSlate)
-        evaluated.status == EtaStatus.TIMETABLE_ONLY -> Triple("時間表", HkPalette.WarmStone, HkPalette.DarkInk)
-        evaluated.status == EtaStatus.EMPTY -> Triple("暫無班次", HkPalette.WarmStone, HkPalette.MutedInk)
-        evaluated.status == EtaStatus.DEMO -> Triple("示範 · 非實時", HkPalette.DemoInk, HkPalette.DemoGold)
-        else -> Triple("未知", HkPalette.ExpiredSlateTint, HkPalette.ExpiredSlate)
+    val spec = resolveStatusPill(evaluated = evaluated, isRefreshing = isRefreshing)
+    val (bg, fg) = when (spec.tone) {
+        StatusPillTone.REFRESHING -> HkPalette.TrafficBlueTint to HkPalette.TrafficBlueDeep
+        StatusPillTone.LIVE -> HkPalette.LiveJadeTint to HkPalette.LiveJade
+        StatusPillTone.SCHEDULED -> HkPalette.WarmStone to HkPalette.DarkInk
+        StatusPillTone.STALE -> HkPalette.StaleAmberTint to HkPalette.StaleAmber
+        StatusPillTone.EXPIRED -> HkPalette.ExpiredSlateTint to HkPalette.ExpiredSlate
+        StatusPillTone.NEUTRAL -> HkPalette.WarmStone to HkPalette.MutedInk
+        StatusPillTone.DEMO -> HkPalette.DemoInk to HkPalette.DemoGold
     }
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = bg,
     ) {
         Text(
-            text = label,
+            text = spec.label,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
@@ -1077,4 +1135,155 @@ private fun ScopeFooterNote() {
         lineHeight = 16.sp,
         modifier = Modifier.padding(horizontal = 4.dp),
     )
+}
+
+internal enum class TimedArrivalMix {
+    NONE,
+    ALL_LIVE,
+    ALL_SCHEDULED,
+    MIXED,
+}
+
+internal enum class StatusPillTone {
+    REFRESHING,
+    LIVE,
+    SCHEDULED,
+    STALE,
+    EXPIRED,
+    NEUTRAL,
+    DEMO,
+}
+
+internal data class StatusPillSpec(
+    val label: String,
+    val tone: StatusPillTone,
+)
+
+internal fun classifyTimedArrivals(evaluated: EvaluatedEta?): TimedArrivalMix {
+    val upcoming = evaluated?.upcoming.orEmpty()
+    if (upcoming.isEmpty()) return TimedArrivalMix.NONE
+    val scheduledCount = upcoming.count { it.isScheduledRemark }
+    return when {
+        scheduledCount == 0 -> TimedArrivalMix.ALL_LIVE
+        scheduledCount == upcoming.size -> TimedArrivalMix.ALL_SCHEDULED
+        else -> TimedArrivalMix.MIXED
+    }
+}
+
+internal fun heroStatusCaption(evaluated: EvaluatedEta): String = when (evaluated.status) {
+    EtaStatus.LIVE -> {
+        val updated = HkTimeFormat.formatClockHms(evaluated.fetchedAtEpochMillis)
+        when (classifyTimedArrivals(evaluated)) {
+            TimedArrivalMix.ALL_SCHEDULED -> "原定班次 · 最後更新 $updated"
+            TimedArrivalMix.MIXED -> "實時／原定 · 最後更新 $updated"
+            TimedArrivalMix.ALL_LIVE, TimedArrivalMix.NONE -> "實時 · 最後更新 $updated"
+        }
+    }
+    EtaStatus.STALE -> {
+        val updated = HkTimeFormat.formatClockHms(evaluated.fetchedAtEpochMillis)
+        when (classifyTimedArrivals(evaluated)) {
+            TimedArrivalMix.ALL_SCHEDULED -> "原定班次 · 資料可能過時 · 更新 $updated"
+            else -> "資料可能過時 · 更新 $updated"
+        }
+    }
+    EtaStatus.DEMO -> "示範數據 · 非實時"
+    else -> ""
+}
+
+internal fun resolveStatusPill(evaluated: EvaluatedEta?, isRefreshing: Boolean): StatusPillSpec = when {
+    isRefreshing -> StatusPillSpec("更新中…", StatusPillTone.REFRESHING)
+    evaluated == null -> StatusPillSpec("未知", StatusPillTone.EXPIRED)
+    evaluated.status == EtaStatus.LIVE -> when (classifyTimedArrivals(evaluated)) {
+        TimedArrivalMix.ALL_SCHEDULED -> StatusPillSpec("原定班次", StatusPillTone.SCHEDULED)
+        TimedArrivalMix.MIXED -> StatusPillSpec("實時／原定", StatusPillTone.SCHEDULED)
+        TimedArrivalMix.ALL_LIVE, TimedArrivalMix.NONE -> StatusPillSpec("實時", StatusPillTone.LIVE)
+    }
+    evaluated.status == EtaStatus.STALE -> when (classifyTimedArrivals(evaluated)) {
+        TimedArrivalMix.ALL_SCHEDULED -> StatusPillSpec("原定 · 可能過時", StatusPillTone.STALE)
+        else -> StatusPillSpec("可能過時", StatusPillTone.STALE)
+    }
+    evaluated.status == EtaStatus.EXPIRED -> StatusPillSpec("已過期", StatusPillTone.EXPIRED)
+    evaluated.status == EtaStatus.TIMETABLE_ONLY -> StatusPillSpec("時間表", StatusPillTone.SCHEDULED)
+    evaluated.status == EtaStatus.EMPTY -> StatusPillSpec("暫無班次", StatusPillTone.NEUTRAL)
+    evaluated.status == EtaStatus.DEMO -> StatusPillSpec("示範 · 非實時", StatusPillTone.DEMO)
+    else -> StatusPillSpec("未知", StatusPillTone.EXPIRED)
+}
+
+internal fun secondaryChipTag(
+    arrival: ComputedArrival,
+    mix: TimedArrivalMix,
+    isDemo: Boolean,
+): String? {
+    if (isDemo) return null
+    return when {
+        arrival.isScheduledRemark -> "原定"
+        mix == TimedArrivalMix.MIXED -> "實時"
+        else -> null
+    }
+}
+
+internal fun arrivalRowBadge(
+    arrival: ComputedArrival,
+    mix: TimedArrivalMix,
+    isDemo: Boolean,
+): String? {
+    if (isDemo) return null
+    return when {
+        arrival.isScheduledRemark -> "原定班次"
+        mix == TimedArrivalMix.MIXED -> "實時"
+        else -> null
+    }
+}
+
+internal fun glanceWidgetFootnote(evaluated: EvaluatedEta?): String = when {
+    evaluated == null -> "點按開啟或按「更新」讀取實時數據"
+    evaluated.status == EtaStatus.LIVE -> {
+        val updated = HkTimeFormat.formatClockHm(evaluated.fetchedAtEpochMillis)
+        when (classifyTimedArrivals(evaluated)) {
+            TimedArrivalMix.ALL_SCHEDULED -> "原定班次 · 更新 $updated"
+            TimedArrivalMix.MIXED -> "實時／原定 · 更新 $updated"
+            TimedArrivalMix.ALL_LIVE, TimedArrivalMix.NONE -> "更新 $updated · DATA.GOV.HK"
+        }
+    }
+    evaluated.status == EtaStatus.STALE -> {
+        val updated = HkTimeFormat.formatClockHm(evaluated.fetchedAtEpochMillis)
+        when (classifyTimedArrivals(evaluated)) {
+            TimedArrivalMix.ALL_SCHEDULED -> "原定班次 · 可能過時 · 更新 $updated"
+            else -> "可能過時 · 更新 $updated"
+        }
+    }
+    evaluated.status == EtaStatus.EXPIRED ->
+        "更新 ${HkTimeFormat.formatClockHm(evaluated.fetchedAtEpochMillis)} · 請更新"
+    evaluated.status == EtaStatus.TIMETABLE_ONLY ->
+        "無實時定位 · 更新 ${HkTimeFormat.formatClockHm(evaluated.fetchedAtEpochMillis)}"
+    evaluated.status == EtaStatus.EMPTY ->
+        "無即將班次 · 更新 ${HkTimeFormat.formatClockHm(evaluated.fetchedAtEpochMillis)}"
+    evaluated.status == EtaStatus.DEMO ->
+        "示範數據 · 非實時"
+    else -> ""
+}
+
+internal fun mapSecondaryArrivalsText(evaluated: EvaluatedEta): String {
+    if (evaluated.secondaryArrivals.isEmpty()) return ""
+    val mix = classifyTimedArrivals(evaluated)
+    return evaluated.secondaryArrivals.joinToString(" · ") { next ->
+        val base = if (next.isArriving) "即將" else "${next.minutes}分"
+        if (mix == TimedArrivalMix.MIXED) {
+            if (next.isScheduledRemark) "$base(原定)" else "$base(實時)"
+        } else {
+            base
+        }
+    }
+}
+
+internal fun mapRouteRemarkText(evaluated: EvaluatedEta): String? {
+    val primary = evaluated.primaryArrival
+    if (primary != null) {
+        val primaryRemark = primary.remarkTc.takeIf { it.isNotBlank() }
+            ?: if (primary.isScheduledRemark) "原定班次" else null
+        if (primaryRemark != null) return primaryRemark
+    }
+    return evaluated.scheduledRemarks.firstOrNull()?.let { rmk ->
+        rmk.remarkTc.takeIf { it.isNotBlank() } ?: if (rmk.isScheduledRemark) "原定班次" else null
+    }
 }

@@ -243,6 +243,71 @@ internal fun shouldRefreshOnVisible(
     return EtaEvaluator.evaluate(liveSnapshot, nowEpochMillis).freshness != Freshness.FRESH
 }
 
+internal fun BusMapUiState.transitionSelectedStop(
+    stop: KmbStopInfo,
+    moveCamera: Boolean,
+    cameraRequest: MapCameraRequest?,
+    clearSearchQuery: Boolean = false,
+): BusMapUiState {
+    val matchingSnapshot = matchingStopEtaSnapshot(selectedStop = stop, snapshot = stopEtaSnapshot)
+    return copy(
+        searchQuery = if (clearSearchQuery) "" else searchQuery,
+        selectedStop = stop,
+        isLoadingStopEta = false,
+        stopEtaError = null,
+        stopEtaSnapshot = matchingSnapshot,
+        cameraCenterLat = if (moveCamera && stop.lat != null) stop.lat else cameraCenterLat,
+        cameraCenterLng = if (moveCamera && stop.lng != null) stop.lng else cameraCenterLng,
+        cameraRequest = cameraRequest,
+        pinnedFeedbackMessage = null,
+    )
+}
+
+internal fun matchingStopEtaSnapshot(
+    selectedStop: KmbStopInfo?,
+    snapshot: KmbStopEtaSnapshot?,
+): KmbStopEtaSnapshot? {
+    val selectedStopId = selectedStop?.stopId?.trim().orEmpty()
+    if (selectedStopId.isEmpty() || snapshot == null) return null
+    return snapshot.takeIf { it.stopId.trim() == selectedStopId }
+}
+
+internal fun shouldApplyStopEtaResult(
+    currentSelectedStopId: String?,
+    targetStopId: String,
+    currentSelectionGeneration: Long,
+    expectedSelectionGeneration: Long,
+    currentRequestId: Long,
+    requestId: Long,
+): Boolean =
+    currentSelectedStopId == targetStopId &&
+        currentSelectionGeneration == expectedSelectionGeneration &&
+        currentRequestId == requestId
+
+internal fun canApplyLateStopResolution(
+    currentSelectedStopId: String?,
+    targetStopId: String,
+    currentGeneration: Long,
+    targetGeneration: Long,
+): Boolean =
+    currentSelectedStopId == targetStopId &&
+        currentGeneration == targetGeneration
+
+internal fun canPinStopRouteToToday(
+    stopRoute: KmbStopRouteEta,
+    stop: KmbStopInfo,
+    currentSelectedStop: KmbStopInfo?,
+    currentStopEtaSnapshot: KmbStopEtaSnapshot?,
+): Boolean {
+    val routeStopId = stopRoute.stopId.trim()
+    val stopId = stop.stopId.trim()
+    if (routeStopId.isEmpty() || stopId.isEmpty()) return false
+    if (routeStopId != stopId) return false
+    if (currentSelectedStop?.stopId?.trim() != stopId) return false
+    if (currentStopEtaSnapshot?.stopId?.trim() != stopId) return false
+    return true
+}
+
 class TodayViewModel(application: Application) : AndroidViewModel(application) {
     private val store = KmbPreferencesStore(application)
     private val api = KmbApiClient()
@@ -261,6 +326,8 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     private var mapStopEtaJob: Job? = null
     private var mapRouteStopsJob: Job? = null
     private val cameraRequestCounter = AtomicLong(1L)
+    private val stopSelectionGeneration = AtomicLong(0L)
+    private val stopEtaRequestCounter = AtomicLong(0L)
 
     init {
         observePersistence()
@@ -322,13 +389,19 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                     if (selection != null && !state.isDemoMode && !isRefreshInFlight(state)) {
                         refreshLiveEta(selection)
                     }
-                    val selectedMapStop = state.busMap.selectedStop
+                    val mapSelectionGen = stopSelectionGeneration.get()
+                    val latestState = _uiState.value
+                    val selectedMapStop = latestState.busMap.selectedStop
                     if (
-                        state.activeDestination == AppDestination.MAP &&
+                        latestState.activeDestination == AppDestination.MAP &&
                         selectedMapStop != null &&
-                        !state.busMap.isLoadingStopEta
+                        !latestState.busMap.isLoadingStopEta &&
+                        mapSelectionGen == stopSelectionGeneration.get()
                     ) {
-                        fetchMapStopEta(selectedMapStop.stopId)
+                        fetchMapStopEta(
+                            stopId = selectedMapStop.stopId,
+                            expectedGeneration = mapSelectionGen,
+                        )
                     }
                 }
             }
@@ -695,7 +768,7 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val targetStopId = selection.stopId
+        val targetStopId = selection.stopId.trim()
         val cached = api.cachedStop(targetStopId)
             ?: state.busMap.allStops.firstOrNull { it.stopId == targetStopId }
         val placeholderStop = cached ?: KmbStopInfo(
@@ -704,46 +777,83 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
             nameEn = selection.stopNameEn,
         )
 
-        _uiState.update {
+        val targetGeneration = stopSelectionGeneration.incrementAndGet()
+        mapStopEtaJob?.cancel()
+        mapStopEtaJob = null
+
+        _uiState.update { current ->
             val camReq = if (placeholderStop.lat != null && placeholderStop.lng != null) {
                 nextCameraRequest(placeholderStop.lat, placeholderStop.lng, zoom = 16.6)
             } else {
-                it.busMap.cameraRequest
+                current.busMap.cameraRequest
             }
-            it.copy(
-                busMap = it.busMap.copy(
-                    searchQuery = "",
-                    selectedStop = placeholderStop,
-                    cameraCenterLat = placeholderStop.lat ?: it.busMap.cameraCenterLat,
-                    cameraCenterLng = placeholderStop.lng ?: it.busMap.cameraCenterLng,
+            current.copy(
+                busMap = current.busMap.transitionSelectedStop(
+                    stop = placeholderStop,
+                    moveCamera = true,
                     cameraRequest = camReq,
+                    clearSearchQuery = true,
                 )
             )
         }
 
-        fetchMapStopEta(targetStopId)
+        fetchMapStopEta(stopId = targetStopId, expectedGeneration = targetGeneration)
 
         mapDirectoryJob?.cancel()
         mapDirectoryJob = viewModelScope.launch {
             loadMapDirectoryInternal(forceRefresh = false)
+            if (
+                !canApplyLateStopResolution(
+                    currentSelectedStopId = _uiState.value.busMap.selectedStop?.stopId,
+                    targetStopId = targetStopId,
+                    currentGeneration = stopSelectionGeneration.get(),
+                    targetGeneration = targetGeneration,
+                )
+            ) {
+                return@launch
+            }
             val resolved = api.cachedStop(targetStopId)
                 ?: _uiState.value.busMap.allStops.firstOrNull { it.stopId == targetStopId }
+            var stillCurrent = true
             if (resolved != null) {
                 _uiState.update { current ->
-                    val camReq = if (resolved.lat != null && resolved.lng != null) {
-                        nextCameraRequest(resolved.lat, resolved.lng, zoom = 16.6)
-                    } else {
-                        current.busMap.cameraRequest
-                    }
-                    current.copy(
-                        busMap = current.busMap.copy(
-                            selectedStop = resolved,
-                            cameraCenterLat = resolved.lat ?: current.busMap.cameraCenterLat,
-                            cameraCenterLng = resolved.lng ?: current.busMap.cameraCenterLng,
-                            cameraRequest = camReq,
+                    if (
+                        !canApplyLateStopResolution(
+                            currentSelectedStopId = current.busMap.selectedStop?.stopId,
+                            targetStopId = targetStopId,
+                            currentGeneration = stopSelectionGeneration.get(),
+                            targetGeneration = targetGeneration,
                         )
-                    )
+                    ) {
+                        stillCurrent = false
+                        current
+                    } else {
+                        val camReq = if (resolved.lat != null && resolved.lng != null) {
+                            nextCameraRequest(resolved.lat, resolved.lng, zoom = 16.6)
+                        } else {
+                            current.busMap.cameraRequest
+                        }
+                        current.copy(
+                            busMap = current.busMap.copy(
+                                selectedStop = resolved,
+                                cameraCenterLat = resolved.lat ?: current.busMap.cameraCenterLat,
+                                cameraCenterLng = resolved.lng ?: current.busMap.cameraCenterLng,
+                                cameraRequest = camReq,
+                            )
+                        )
+                    }
                 }
+            }
+            if (
+                !stillCurrent ||
+                !canApplyLateStopResolution(
+                    currentSelectedStopId = _uiState.value.busMap.selectedStop?.stopId,
+                    targetStopId = targetStopId,
+                    currentGeneration = stopSelectionGeneration.get(),
+                    targetGeneration = targetGeneration,
+                )
+            ) {
+                return@launch
             }
             inspectRouteOnMap(
                 routeCode = selection.route,
@@ -868,48 +978,77 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
             }
             ?: return
 
-        val camReq = if (moveCamera && resolved.lat != null && resolved.lng != null) {
-            nextCameraRequest(resolved.lat, resolved.lng, zoom = 16.5)
-        } else {
-            mapState.cameraRequest
-        }
+        val selectionGeneration = stopSelectionGeneration.incrementAndGet()
+        mapStopEtaJob?.cancel()
+        mapStopEtaJob = null
 
-        _uiState.update {
-            it.copy(
-                busMap = it.busMap.copy(
-                    selectedStop = resolved,
-                    cameraCenterLat = if (moveCamera && resolved.lat != null) resolved.lat else it.busMap.cameraCenterLat,
-                    cameraCenterLng = if (moveCamera && resolved.lng != null) resolved.lng else it.busMap.cameraCenterLng,
+        _uiState.update { current ->
+            val camReq = if (moveCamera && resolved.lat != null && resolved.lng != null) {
+                nextCameraRequest(resolved.lat, resolved.lng, zoom = 16.5)
+            } else {
+                current.busMap.cameraRequest
+            }
+            current.copy(
+                busMap = current.busMap.transitionSelectedStop(
+                    stop = resolved,
+                    moveCamera = moveCamera,
                     cameraRequest = camReq,
-                    stopEtaError = null,
-                    pinnedFeedbackMessage = null,
+                    clearSearchQuery = false,
                 )
             )
         }
-        fetchMapStopEta(resolved.stopId)
+        fetchMapStopEta(stopId = resolved.stopId, expectedGeneration = selectionGeneration)
     }
 
     fun refreshSelectedStopEta() {
+        val selectionGeneration = stopSelectionGeneration.get()
         val stopId = _uiState.value.busMap.selectedStop?.stopId ?: return
-        fetchMapStopEta(stopId)
+        if (selectionGeneration != stopSelectionGeneration.get()) return
+        fetchMapStopEta(stopId = stopId, expectedGeneration = selectionGeneration)
     }
 
-    private fun fetchMapStopEta(stopId: String) {
+    private fun fetchMapStopEta(
+        stopId: String,
+        expectedGeneration: Long = stopSelectionGeneration.get(),
+    ) {
+        val requestId = stopEtaRequestCounter.incrementAndGet()
         mapStopEtaJob?.cancel()
-        mapStopEtaJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    busMap = it.busMap.copy(
+        _uiState.update { current ->
+            if (
+                !shouldApplyStopEtaResult(
+                    currentSelectedStopId = current.busMap.selectedStop?.stopId,
+                    targetStopId = stopId,
+                    currentSelectionGeneration = stopSelectionGeneration.get(),
+                    expectedSelectionGeneration = expectedGeneration,
+                    currentRequestId = stopEtaRequestCounter.get(),
+                    requestId = requestId,
+                )
+            ) {
+                current
+            } else {
+                current.copy(
+                    busMap = current.busMap.copy(
                         isLoadingStopEta = true,
                         stopEtaError = null,
                     ),
                     nowEpochMillis = System.currentTimeMillis(),
                 )
             }
+        }
+        mapStopEtaJob = viewModelScope.launch {
             try {
                 val snapshot = api.fetchStopEta(stopId)
                 _uiState.update { current ->
-                    if (current.busMap.selectedStop?.stopId != stopId) {
+                    if (
+                        !shouldApplyStopEtaResult(
+                            currentSelectedStopId = current.busMap.selectedStop?.stopId,
+                            targetStopId = stopId,
+                            currentSelectionGeneration = stopSelectionGeneration.get(),
+                            expectedSelectionGeneration = expectedGeneration,
+                            currentRequestId = stopEtaRequestCounter.get(),
+                            requestId = requestId,
+                        )
+                    ) {
                         current
                     } else {
                         current.copy(
@@ -926,13 +1065,26 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update { current ->
-                    if (current.busMap.selectedStop?.stopId != stopId) {
+                    if (
+                        !shouldApplyStopEtaResult(
+                            currentSelectedStopId = current.busMap.selectedStop?.stopId,
+                            targetStopId = stopId,
+                            currentSelectionGeneration = stopSelectionGeneration.get(),
+                            expectedSelectionGeneration = expectedGeneration,
+                            currentRequestId = stopEtaRequestCounter.get(),
+                            requestId = requestId,
+                        )
+                    ) {
                         current
                     } else {
                         current.copy(
                             busMap = current.busMap.copy(
                                 isLoadingStopEta = false,
                                 stopEtaError = "讀取車站實時班次失敗（${e.message ?: "網絡錯誤"}）",
+                                stopEtaSnapshot = matchingStopEtaSnapshot(
+                                    selectedStop = current.busMap.selectedStop,
+                                    snapshot = current.busMap.stopEtaSnapshot,
+                                ),
                             ),
                             nowEpochMillis = System.currentTimeMillis(),
                         )
@@ -943,7 +1095,10 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearSelectedMapStop() {
+        stopSelectionGeneration.incrementAndGet()
+        stopEtaRequestCounter.incrementAndGet()
         mapStopEtaJob?.cancel()
+        mapStopEtaJob = null
         _uiState.update {
             it.copy(
                 busMap = it.busMap.copy(
@@ -974,6 +1129,13 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         } ?: options.firstOrNull { it.normalizedBound == "O" && it.serviceType == "1" }
             ?: options.firstOrNull()
 
+        if (!preserveSelectedStop) {
+            stopSelectionGeneration.incrementAndGet()
+            stopEtaRequestCounter.incrementAndGet()
+            mapStopEtaJob?.cancel()
+            mapStopEtaJob = null
+        }
+
         _uiState.update {
             it.copy(
                 busMap = it.busMap.copy(
@@ -982,6 +1144,8 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                     routeStops = emptyList(),
                     routeStopsError = null,
                     selectedStop = if (preserveSelectedStop) it.busMap.selectedStop else null,
+                    isLoadingStopEta = if (preserveSelectedStop) it.busMap.isLoadingStopEta else false,
+                    stopEtaError = if (preserveSelectedStop) it.busMap.stopEtaError else null,
                     stopEtaSnapshot = if (preserveSelectedStop) it.busMap.stopEtaSnapshot else null,
                     searchQuery = "",
                     pinnedFeedbackMessage = null,
@@ -1096,7 +1260,21 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pinStopRouteToToday(stopRoute: KmbStopRouteEta, stop: KmbStopInfo) {
-        val routeMeta = _uiState.value.busMap.allRoutes.firstOrNull {
+        val generationBefore = stopSelectionGeneration.get()
+        val mapState = _uiState.value.busMap
+        if (
+            !canPinStopRouteToToday(
+                stopRoute = stopRoute,
+                stop = stop,
+                currentSelectedStop = mapState.selectedStop,
+                currentStopEtaSnapshot = mapState.stopEtaSnapshot,
+            )
+        ) {
+            return
+        }
+        if (generationBefore != stopSelectionGeneration.get()) return
+
+        val routeMeta = mapState.allRoutes.firstOrNull {
             it.route.equals(stopRoute.route, ignoreCase = true) &&
                 it.normalizedBound == stopRoute.normalizedBound &&
                 it.serviceType == stopRoute.serviceType
