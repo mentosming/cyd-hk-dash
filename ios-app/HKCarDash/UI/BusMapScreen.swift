@@ -26,12 +26,12 @@ struct BusMapScreen: View {
     @StateObject private var model = BusMapModel()
     @State private var searchText = ""
     @State private var routeVariants: [TransitCatalog.KMBRouteVariant] = []
+    @State private var longWinOnlyStopIDs = Set<String>()
     @State private var routesLoaded = false
     @State private var activeRouteSheet: RouteStopsSheetTarget?
     @State private var activeAlertTarget: BusAlertTarget?
     @State private var dashboardConfig = DashboardConfig.current
     @State private var toastMessage: String?
-    @State private var lastHandledFocusToken: UUID?
     @State private var now = Date()
     @FocusState private var searchFocused: Bool
 
@@ -115,6 +115,12 @@ struct BusMapScreen: View {
             .task(id: etaTaskKey) {
                 await loadSelectedStopETAsLoop()
             }
+            .task {
+                guard let stops = try? await OperatorBusDirectory.shared.load(), !Task.isCancelled else { return }
+                let kmb = Set(stops.lazy.filter { $0.op == .kmb }.map(\.providerID))
+                let longWin = Set(stops.lazy.filter { $0.op == .lwb }.map(\.providerID))
+                longWinOnlyStopIDs = longWin.subtracting(kmb)
+            }
             .onChange(of: router.busFocusRequest) { _, _ in
                 applyPendingBusFocusIfReady()
             }
@@ -145,7 +151,7 @@ struct BusMapScreen: View {
 
     private var mapPane: some View {
         ZStack(alignment: .bottomLeading) {
-            BusStopMapView(model: model, stopStore: stopStore)
+            BusStopMapView(model: model, stopStore: stopStore, excludedStopIDs: longWinOnlyStopIDs)
 
             // Lands Department attribution — required by CSDI map API terms
             HStack {
@@ -201,7 +207,7 @@ struct BusMapScreen: View {
         guard !q.isEmpty else { return [] }
         var prefix: [TransitCatalog.KMBRouteVariant] = []
         var contains: [TransitCatalog.KMBRouteVariant] = []
-        for v in routeVariants {
+        for v in routeVariants where !BusOperator.isLongWinRoute(v.route) {
             if v.route == q || v.route.hasPrefix(q) {
                 prefix.append(v)
             } else if v.destTC.localizedCaseInsensitiveContains(trimmedQuery)
@@ -214,7 +220,7 @@ struct BusMapScreen: View {
 
     private var matchingStops: [TransitCatalog.KMBStop] {
         guard !trimmedQuery.isEmpty else { return [] }
-        return stopStore.searchStops(query: trimmedQuery, limit: 12)
+        return stopStore.searchStops(query: trimmedQuery, limit: 12, excluding: longWinOnlyStopIDs)
     }
 
     private var shouldShowSearchDropdown: Bool {
@@ -798,9 +804,9 @@ struct BusMapScreen: View {
     }
 
     private func applyPendingBusFocusIfReady() {
-        guard let req = router.busFocusRequest, req.token != lastHandledFocusToken else { return }
+        guard let req = router.busFocusRequest, req.token != router.handledBusFocusToken else { return }
         guard let stop = stopStore.stop(id: req.stopId) else { return }
-        lastHandledFocusToken = req.token
+        router.handledBusFocusToken = req.token
         selectAndFocusStop(
             stop,
             highlightRoute: req.route,
@@ -827,10 +833,15 @@ struct BusMapScreen: View {
             if Task.isCancelled { return }
             now = Date()
             if let fetched {
-                model.stopBoard = fetched
+                let routes = fetched.routes.filter { row in
+                    !BusOperator.isLongWinRoute(row.branch.route) || model.matchesHighlight(row.branch)
+                }
+                model.stopBoard = KMBStopBoardSnapshot(
+                    stopId: fetched.stopId, routes: routes, sourceTimestamp: fetched.sourceTimestamp,
+                    fetchedAt: fetched.fetchedAt)
                 model.etaLoadFailed = false
                 model.isLoadingETA = false
-                await resolveCandidateMemberships(stopId: stopId, routes: fetched.routes)
+                await resolveCandidateMemberships(stopId: stopId, routes: routes)
                 if Task.isCancelled { return }
             } else {
                 if model.stopBoard == nil {
@@ -1172,6 +1183,7 @@ private struct BusStopMapView: UIViewRepresentable {
 
     @ObservedObject var model: BusMapModel
     @ObservedObject var stopStore: KMBStopStore
+    var excludedStopIDs: Set<String>
 
     func makeCoordinator() -> Coord {
         Coord(model: model, stopStore: stopStore)
@@ -1202,14 +1214,17 @@ private struct BusStopMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
+        let exclusionsChanged = context.coordinator.excludedStopIDs != excludedStopIDs
+        context.coordinator.excludedStopIDs = excludedStopIDs
         let focused = context.coordinator.applyFocusIfNeeded()
-        context.coordinator.applyStopsIfChanged(skipSync: focused)
+        context.coordinator.applyStopsIfChanged(skipSync: focused, force: exclusionsChanged)
         context.coordinator.applySelectionStyleIfChanged(skipSync: focused)
     }
 
     final class Coord: NSObject, MKMapViewDelegate {
         let model: BusMapModel
         let stopStore: KMBStopStore
+        var excludedStopIDs = Set<String>()
         weak var map: MKMapView?
 
         private var shownIDs = Set<String>()
@@ -1234,10 +1249,10 @@ private struct BusStopMapView: UIViewRepresentable {
             syncAnnotations(in: mapView)
         }
 
-        func applyStopsIfChanged(skipSync: Bool = false) {
+        func applyStopsIfChanged(skipSync: Bool = false, force: Bool = false) {
             let modelRev = model.stopsRevision
             let storeRev = stopStore.stopsRevision
-            guard (lastStopsRevision != modelRev || lastStoreRevision != storeRev), let map else { return }
+            guard (force || lastStopsRevision != modelRev || lastStoreRevision != storeRev), let map else { return }
             lastStopsRevision = modelRev
             lastStoreRevision = storeRev
             if !skipSync {
@@ -1306,7 +1321,7 @@ private struct BusStopMapView: UIViewRepresentable {
                 targetStops = stopStore.stops(
                     in: region,
                     maxCount: BusStopMapView.maxVisibleStops,
-                    alwaysInclude: selectedID)
+                    alwaysInclude: selectedID).filter { $0.id == selectedID || !excludedStopIDs.contains($0.id) }
             }
 
             let targetIDs = Set(targetStops.map(\.id))
