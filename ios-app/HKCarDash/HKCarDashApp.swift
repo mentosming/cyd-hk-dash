@@ -2,9 +2,11 @@ import SwiftUI
 
 @main
 struct HKCarDashApp: App {
+    @UIApplicationDelegateAdaptor(BusAlertAppDelegate.self) private var appDelegate
     @StateObject private var coordinator = DashCoordinator()
     @StateObject private var router = Router()
     @StateObject private var sushiroWatcher = SushiroWatcher()
+    @ObservedObject private var busAlerts = BusAlertManager.shared
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("didOnboard") private var didOnboard = false
 
@@ -14,9 +16,13 @@ struct HKCarDashApp: App {
                 .environmentObject(coordinator)
                 .environmentObject(router)
                 .environmentObject(sushiroWatcher)
+                .environmentObject(busAlerts)
                 .preferredColorScheme(.dark)
                 .fullScreenCover(isPresented: .constant(!didOnboard)) {
                     OnboardingView { didOnboard = true }
+                }
+                .onAppear {
+                    BusAlertAppDelegate.attachRouter(router)
                 }
                 .onOpenURL { url in
                     switch url.scheme?.lowercased() {
@@ -31,6 +37,9 @@ struct HKCarDashApp: App {
                 // Poll the watched Sushiro queue every 30s while the app is active.
                 .task(id: scenePhase) {
                     guard scenePhase == .active else { return }
+                    BusAlertAppDelegate.attachRouter(router)
+                    await busAlerts.registerForRemoteNotificationsIfAlreadyAuthorized()
+                    await busAlerts.reconcileAllAlerts()
                     while !Task.isCancelled {
                         await sushiroWatcher.poll()
                         try? await Task.sleep(nanoseconds: 30 * 1_000_000_000)
@@ -68,14 +77,16 @@ final class Router: ObservableObject {
         let route: String?
         let dir: String?
         let serviceType: String?
+        let stopSeq: Int?
         let token: UUID
 
         init(stopId: String, route: String? = nil, dir: String? = nil,
-             serviceType: String? = nil, token: UUID = UUID()) {
+             serviceType: String? = nil, stopSeq: Int? = nil, token: UUID = UUID()) {
             self.stopId = stopId
             self.route = route
             self.dir = dir
             self.serviceType = serviceType
+            self.stopSeq = stopSeq
             self.token = token
         }
     }
@@ -84,18 +95,34 @@ final class Router: ObservableObject {
     @Published var mapMode: MapMode = .parking
     @Published var busFocusRequest: BusStopFocusRequest?
 
-    /// Validated public URL route: `hkcardash://tab/<name>` only.
+    /// Validated public URL routes:
+    /// - `hkcardash://tab/<name>` (widget tab tap)
+    /// - `hkcardash://bus/stop?stopId=...&route=...&direction=...&serviceType=...&stopSequence=...&alertId=...`
     func open(_ url: URL) {
-        guard url.host == "tab", let name = url.pathComponents.last,
-              let t = Tab(rawValue: name) else { return }
-        tab = t
+        guard url.scheme?.lowercased() == "hkcardash" else { return }
+        if url.host?.lowercased() == "tab",
+           let name = url.pathComponents.last,
+           let t = Tab(rawValue: name) {
+            tab = t
+            return
+        }
+        if let busDeepLink = BusAlertDeepLink.parse(url) {
+            openBusStop(request: busDeepLink.focusRequest)
+            return
+        }
     }
 
-    /// Typed internal handoff from Today cards to the exact KMB stop on the bus map.
-    func openBusStop(stopId: String, route: String? = nil, dir: String? = nil, serviceType: String? = nil) {
-        guard !stopId.isEmpty else { return }
+    /// Typed internal handoff from Today cards or push alerts to the exact KMB stop on the bus map.
+    func openBusStop(stopId: String, route: String? = nil, dir: String? = nil,
+                     serviceType: String? = nil, stopSeq: Int? = nil) {
+        openBusStop(request: BusStopFocusRequest(
+            stopId: stopId, route: route, dir: dir, serviceType: serviceType, stopSeq: stopSeq))
+    }
+
+    func openBusStop(request: BusStopFocusRequest) {
+        guard !request.stopId.isEmpty else { return }
         mapMode = .bus
-        busFocusRequest = BusStopFocusRequest(stopId: stopId, route: route, dir: dir, serviceType: serviceType)
+        busFocusRequest = request
         tab = .map
     }
 

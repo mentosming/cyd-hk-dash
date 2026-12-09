@@ -11,6 +11,7 @@
 		023C6DF7B5FA1223FC871A97 /* BoardPreviewCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 751495A1E8B59B3C88B9B42E /* BoardPreviewCards.swift */; };
 		03283FA1F703EA8D29B1F00F /* text-source.txt in Resources */ = {isa = PBXBuildFile; fileRef = 4E0AEC65E872EE93893E0417 /* text-source.txt */; };
 		0331452DFDA4654AF0AE2FA4 /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E09E3CF2E5258F8E9A0E455 /* AppGroup.swift */; };
+		035F6930C8108C87570FA4D7 /* BusAlertsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06117F2A0629C5562EAC615A /* BusAlertsTests.swift */; };
 		0366A7BF2D39D04B36AB0334 /* PairingToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAE628B4F520291042E65C7D /* PairingToken.swift */; };
 		0366AD63558AE453E4DCDE90 /* EditorRenderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF0933874DB159C1B51E57DE /* EditorRenderTests.swift */; };
 		0E1CECBD7B42FD3670BF5C82 /* HospitalService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53972FD957C326E2721D2BA0 /* HospitalService.swift */; };
@@ -20,6 +21,7 @@
 		16A9E996D8F0121F90B0D8BE /* GlyphSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AA9AB8B26CD5742D10B8664 /* GlyphSet.swift */; };
 		1814FAD0F9B2104B249D75B7 /* SFPickup.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADAEAF6F1978D66AB7C665F8 /* SFPickup.swift */; };
 		1925FD2F410094F864010984 /* HKCarDashApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FD60FB433F15A20C05A5FCF /* HKCarDashApp.swift */; };
+		1CC1CF606CFB7DB0DFE098A6 /* BusAlertAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F79EA99812E24554AC9F764E /* BusAlertAPIClient.swift */; };
 		1D743173FDB84E5479DA97CD /* YauGakText-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 837CBCBB8F494C7AA5C2D69B /* YauGakText-Medium.ttf */; };
 		1E3255E389B482ACB32433FE /* WidgetPusher.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD5125D0CB589590A7400CD9 /* WidgetPusher.swift */; };
 		1EB998885CCC6E878D493550 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9A693A722ABAC48B5688550A /* Assets.xcassets */; };
@@ -28,6 +30,7 @@
 		31CFD79354FC9EDB4BA4E45C /* FinanceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 253961044DD9FAE13BF861D8 /* FinanceService.swift */; };
 		322C5397ED408948A5326A42 /* sf_pickup.json in Resources */ = {isa = PBXBuildFile; fileRef = 23167C1780D98F9939D59AD5 /* sf_pickup.json */; };
 		3412B7613E81BD3392BF6103 /* display-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = DD1D7520027E6135C79C4119 /* display-OFL.txt */; };
+		348DEB20A62C163B3E471E68 /* BusAlertKeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9189F604060880035381062D /* BusAlertKeychainStore.swift */; };
 		3516ED2EFC1EF7734B0CFB1B /* TransitArtwork.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 254EEE9F9F178E063E91F756 /* TransitArtwork.xcassets */; };
 		352C3BB0B0A657DEE62D2B7D /* BoardPreviewSkins.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59C5B84C4D7B29A84B1A2D44 /* BoardPreviewSkins.swift */; };
 		38FAB5162925C8A9498DD83C /* FuelPriceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */; };
@@ -91,13 +94,16 @@
 		AA49C1193D928D342D19973F /* FuelPriceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B44E5E76492DFFE3361B2A /* FuelPriceService.swift */; };
 		AA57DED23085D82A6627AF2C /* DashCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DD18287B8FF7CED4B8B4799 /* DashCards.swift */; };
 		AE9A67EF421BE52C2DC86333 /* HolidayService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5A65F354561208B9192CD2 /* HolidayService.swift */; };
+		AEB00AFEB4F2A8FFB5DB108B /* BusAlertAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A573DD72749FEEA7FA7BE23C /* BusAlertAppDelegate.swift */; };
 		B016FF9D1BBFCB44E4F0F8BA /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6C81A3604B0A9C182314ED6 /* Brand.swift */; };
 		B0350F5CE6872FA3F036AC89 /* ScreenLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C61C154FC0EEFBFE8F5007 /* ScreenLayout.swift */; };
 		B212E497633B222572870602 /* TideService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9319BE7A64808B38C88AA891 /* TideService.swift */; };
 		B23EA2EF167962685F9EF76E /* YauGakDisplay-ExtraBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = FDD0243E3DD8B02949020A72 /* YauGakDisplay-ExtraBold.ttf */; };
 		B8175769A46D2E1AFEB04D00 /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6C81A3604B0A9C182314ED6 /* Brand.swift */; };
+		B88C6851681EB15A5960C1A2 /* BusAlertManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2208FF43C9B8CE6CD361B427 /* BusAlertManager.swift */; };
 		BAD69B2B4E62F6DF26CAF97D /* text-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = EEDE888F0B761986C271E732 /* text-OFL.txt */; };
 		BC44AA2BE5EAF70E3D5AC371 /* text-source.txt in Resources */ = {isa = PBXBuildFile; fileRef = 4E0AEC65E872EE93893E0417 /* text-source.txt */; };
+		BCE31A0A5296DD134F0CA322 /* BusAlertModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB64930C7AA1F7094138D659 /* BusAlertModels.swift */; };
 		BCE6B468E87B3C0926D83892 /* AQHIService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD5A193C9AF34DBDD26D670B /* AQHIService.swift */; };
 		BD6A05C29668BC2EEEE9BAC8 /* ScreenLayoutEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50BD080EF9083BE5BEA16F46 /* ScreenLayoutEditorView.swift */; };
 		BE75735E30959AF9D1BBBBD2 /* YauGakDisplay-Heavy.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 903606267A7CAE0588E3717B /* YauGakDisplay-Heavy.ttf */; };
@@ -123,6 +129,7 @@
 		DEF5B3D626C00CD5144BAFFC /* AstronomyService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E031B0FC02C44EAA5C8F448 /* AstronomyService.swift */; };
 		DF205452BB62E1B4C981DEE0 /* display-source.txt in Resources */ = {isa = PBXBuildFile; fileRef = 23015469548C88615CDC9BB7 /* display-source.txt */; };
 		DF88BEC9FAB32FB8AEC40278 /* display-source.txt in Resources */ = {isa = PBXBuildFile; fileRef = 23015469548C88615CDC9BB7 /* display-source.txt */; };
+		E4AA396D9A75E24B2603B4E5 /* BusAlertSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AF7D82DA6E4532ED576B4AA /* BusAlertSheet.swift */; };
 		EA426A0E57D860C1D3C20BDC /* HKCarDashWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5AB7A2EEBC8C673FBF2DD081 /* HKCarDashWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		EC08B5CBEF159AEBF3AA72B0 /* BoardPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA603A388E1A73A63724B3C7 /* BoardPreview.swift */; };
 		EF927A85818DF6B989102412 /* OperatingPeriod.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50EC8523787F392806D43470 /* OperatingPeriod.swift */; };
@@ -168,6 +175,7 @@
 
 /* Begin PBXFileReference section */
 		038570FE9887495B5D062CF1 /* WidgetTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetTimelineTests.swift; sourceTree = "<group>"; };
+		06117F2A0629C5562EAC615A /* BusAlertsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BusAlertsTests.swift; sourceTree = "<group>"; };
 		078972D6BBF57D77DA31511D /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
 		0856D67606404074CD441321 /* TollWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TollWidget.swift; sourceTree = "<group>"; };
 		0AA9AB8B26CD5742D10B8664 /* GlyphSet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlyphSet.swift; sourceTree = "<group>"; };
@@ -178,6 +186,7 @@
 		144D057A4FE9478D56FC208E /* DashProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashProtocol.swift; sourceTree = "<group>"; };
 		16CF4BF8213653D6D812D4DB /* CityDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CityDataStore.swift; sourceTree = "<group>"; };
 		1E031B0FC02C44EAA5C8F448 /* AstronomyService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AstronomyService.swift; sourceTree = "<group>"; };
+		2208FF43C9B8CE6CD361B427 /* BusAlertManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BusAlertManager.swift; sourceTree = "<group>"; };
 		220B7DCF5A3085BC993CABE8 /* Products.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Products.swift; sourceTree = "<group>"; };
 		23015469548C88615CDC9BB7 /* display-source.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "display-source.txt"; sourceTree = "<group>"; };
 		23167C1780D98F9939D59AD5 /* sf_pickup.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = sf_pickup.json; sourceTree = "<group>"; };
@@ -216,7 +225,6 @@
 		7079FEB49521B1EB163AB83A /* DashCentral.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashCentral.swift; sourceTree = "<group>"; };
 		751495A1E8B59B3C88B9B42E /* BoardPreviewCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardPreviewCards.swift; sourceTree = "<group>"; };
 		75C37A646569DCE7F821B383 /* SushiroWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SushiroWatcher.swift; sourceTree = "<group>"; };
-		772722E9EB549692C8CF9668 /* HKCarDash.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HKCarDash.entitlements; sourceTree = "<group>"; };
 		7D8855091A93CE1F5DBD4FAA /* HKCarDashWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HKCarDashWidgets.swift; sourceTree = "<group>"; };
 		7FEB0AE1F049B60FCBA166B3 /* HKCarDash.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HKCarDash.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		80C61C154FC0EEFBFE8F5007 /* ScreenLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenLayout.swift; sourceTree = "<group>"; };
@@ -227,15 +235,19 @@
 		8EE7654D9B1CEBF998932831 /* SushiroWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SushiroWatch.swift; sourceTree = "<group>"; };
 		903606267A7CAE0588E3717B /* YauGakDisplay-Heavy.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "YauGakDisplay-Heavy.ttf"; sourceTree = "<group>"; };
 		9063E9EF5CE2914802544F3D /* TransitService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitService.swift; sourceTree = "<group>"; };
+		9189F604060880035381062D /* BusAlertKeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BusAlertKeychainStore.swift; sourceTree = "<group>"; };
 		91D21423F4373F48EFC3F724 /* DashCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashCoordinator.swift; sourceTree = "<group>"; };
 		9319BE7A64808B38C88AA891 /* TideService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideService.swift; sourceTree = "<group>"; };
 		955BABC77EAB029DB47FEBDF /* FuelWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelWidget.swift; sourceTree = "<group>"; };
 		9A693A722ABAC48B5688550A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		9AF7D82DA6E4532ED576B4AA /* BusAlertSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BusAlertSheet.swift; sourceTree = "<group>"; };
 		9C69DDABBC6E0931CC81FC8C /* LightningService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LightningService.swift; sourceTree = "<group>"; };
 		9E09E3CF2E5258F8E9A0E455 /* AppGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroup.swift; sourceTree = "<group>"; };
 		9F62F415099911718294565C /* WifiSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WifiSetupView.swift; sourceTree = "<group>"; };
 		A14BB7E73C2B68B3E0D7E3F1 /* TollEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TollEngine.swift; sourceTree = "<group>"; };
+		A573DD72749FEEA7FA7BE23C /* BusAlertAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BusAlertAppDelegate.swift; sourceTree = "<group>"; };
 		AA603A388E1A73A63724B3C7 /* BoardPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardPreview.swift; sourceTree = "<group>"; };
+		AB64930C7AA1F7094138D659 /* BusAlertModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BusAlertModels.swift; sourceTree = "<group>"; };
 		AC6A83CF460806628897B3DD /* HKCarDashWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HKCarDashWidgets.entitlements; sourceTree = "<group>"; };
 		AD5125D0CB589590A7400CD9 /* WidgetPusher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetPusher.swift; sourceTree = "<group>"; };
 		AD5A193C9AF34DBDD26D670B /* AQHIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AQHIService.swift; sourceTree = "<group>"; };
@@ -260,6 +272,7 @@
 		EE48CD0D50639D07AC70CC0A /* DashboardConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardConfigTests.swift; sourceTree = "<group>"; };
 		EEDE888F0B761986C271E732 /* text-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "text-OFL.txt"; sourceTree = "<group>"; };
 		F1601D055D00C4F00433B327 /* TollEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TollEngineTests.swift; sourceTree = "<group>"; };
+		F79EA99812E24554AC9F764E /* BusAlertAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BusAlertAPIClient.swift; sourceTree = "<group>"; };
 		FDD0243E3DD8B02949020A72 /* YauGakDisplay-ExtraBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "YauGakDisplay-ExtraBold.ttf"; sourceTree = "<group>"; };
 		FE9872EE0366B91E37D8FF07 /* AQHIWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AQHIWidget.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -336,6 +349,7 @@
 				AA603A388E1A73A63724B3C7 /* BoardPreview.swift */,
 				751495A1E8B59B3C88B9B42E /* BoardPreviewCards.swift */,
 				59C5B84C4D7B29A84B1A2D44 /* BoardPreviewSkins.swift */,
+				9AF7D82DA6E4532ED576B4AA /* BusAlertSheet.swift */,
 				B3A9CB9269BB91B4E3FCE1A6 /* BusMapScreen.swift */,
 				EC420C9B7B2CD1457EF12EB7 /* DashboardEditorView.swift */,
 				0EDF03046A12EB7DDE2538D6 /* DashboardView.swift */,
@@ -360,6 +374,11 @@
 		8EBC338C776B61779B3FBFD1 /* Services */ = {
 			isa = PBXGroup;
 			children = (
+				F79EA99812E24554AC9F764E /* BusAlertAPIClient.swift */,
+				A573DD72749FEEA7FA7BE23C /* BusAlertAppDelegate.swift */,
+				9189F604060880035381062D /* BusAlertKeychainStore.swift */,
+				2208FF43C9B8CE6CD361B427 /* BusAlertManager.swift */,
+				AB64930C7AA1F7094138D659 /* BusAlertModels.swift */,
 				16CF4BF8213653D6D812D4DB /* CityDataStore.swift */,
 				44B8C251BF9E25A7DB70F7A7 /* DemoMode.swift */,
 				2824ED0EFB537DD9FF931168 /* KMBStopStore.swift */,
@@ -376,6 +395,7 @@
 		B072CE902AFE755064A691FA /* HKCarDashTests */ = {
 			isa = PBXGroup;
 			children = (
+				06117F2A0629C5562EAC615A /* BusAlertsTests.swift */,
 				EE48CD0D50639D07AC70CC0A /* DashboardConfigTests.swift */,
 				CF0933874DB159C1B51E57DE /* EditorRenderTests.swift */,
 				83C4260DC27C760D82899C3E /* JourneyScanTests.swift */,
@@ -391,7 +411,6 @@
 			isa = PBXGroup;
 			children = (
 				9A693A722ABAC48B5688550A /* Assets.xcassets */,
-				772722E9EB549692C8CF9668 /* HKCarDash.entitlements */,
 				5FD60FB433F15A20C05A5FCF /* HKCarDashApp.swift */,
 				23167C1780D98F9939D59AD5 /* sf_pickup.json */,
 				ADAEAF6F1978D66AB7C665F8 /* SFPickup.swift */,
@@ -591,6 +610,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				035F6930C8108C87570FA4D7 /* BusAlertsTests.swift in Sources */,
 				7A441A56B2446BA8A742E658 /* DashboardConfigTests.swift in Sources */,
 				0366AD63558AE453E4DCDE90 /* EditorRenderTests.swift in Sources */,
 				776D2556BD58036BDEE9EFEE /* JourneyScanTests.swift in Sources */,
@@ -657,6 +677,12 @@
 				023C6DF7B5FA1223FC871A97 /* BoardPreviewCards.swift in Sources */,
 				352C3BB0B0A657DEE62D2B7D /* BoardPreviewSkins.swift in Sources */,
 				B016FF9D1BBFCB44E4F0F8BA /* Brand.swift in Sources */,
+				1CC1CF606CFB7DB0DFE098A6 /* BusAlertAPIClient.swift in Sources */,
+				AEB00AFEB4F2A8FFB5DB108B /* BusAlertAppDelegate.swift in Sources */,
+				348DEB20A62C163B3E471E68 /* BusAlertKeychainStore.swift in Sources */,
+				B88C6851681EB15A5960C1A2 /* BusAlertManager.swift in Sources */,
+				BCE31A0A5296DD134F0CA322 /* BusAlertModels.swift in Sources */,
+				E4AA396D9A75E24B2603B4E5 /* BusAlertSheet.swift in Sources */,
 				97FFECE3424EFC5920CF8476 /* BusMapScreen.swift in Sources */,
 				A301904C5343CDD349DF59C8 /* CarparkService.swift in Sources */,
 				8B051868C7460AB7C8F8459E /* CityDataStore.swift in Sources */,
@@ -793,10 +819,13 @@
 		03DEBCC2D3C10AD6C5B0266D /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				APS_ENVIRONMENT = development;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = HKCarDash/HKCarDash.entitlements;
+				BUS_ALERTS_BASE_URL = "";
+				CODE_SIGN_ENTITLEMENTS = "$(HKCARDASH_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				GENERATE_INFOPLIST_FILE = YES;
+				HKCARDASH_ENTITLEMENTS = HKCarDash/HKCarDash.entitlements;
 				INFOPLIST_FILE = HKCarDash/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "香港有格";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -933,10 +962,13 @@
 		96D919E4EC091C30C7209243 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				APS_ENVIRONMENT = production;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = HKCarDash/HKCarDash.entitlements;
+				BUS_ALERTS_BASE_URL = "";
+				CODE_SIGN_ENTITLEMENTS = "$(HKCARDASH_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				GENERATE_INFOPLIST_FILE = YES;
+				HKCARDASH_ENTITLEMENTS = HKCarDash/HKCarDash.entitlements;
 				INFOPLIST_FILE = HKCarDash/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "香港有格";
 				LD_RUNPATH_SEARCH_PATHS = (

@@ -19,6 +19,7 @@ extension Notification.Name {
 struct BusMapScreen: View {
     @EnvironmentObject var coordinator: DashCoordinator
     @EnvironmentObject var router: Router
+    @EnvironmentObject var busAlerts: BusAlertManager
     @ObservedObject var stopStore: KMBStopStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -27,6 +28,7 @@ struct BusMapScreen: View {
     @State private var routeVariants: [TransitCatalog.KMBRouteVariant] = []
     @State private var routesLoaded = false
     @State private var activeRouteSheet: RouteStopsSheetTarget?
+    @State private var activeAlertTarget: BusAlertTarget?
     @State private var dashboardConfig = DashboardConfig.current
     @State private var toastMessage: String?
     @State private var lastHandledFocusToken: UUID?
@@ -132,6 +134,9 @@ struct BusMapScreen: View {
                     activeRouteSheet = nil
                     selectAndFocusStop(pickedStop, highlightRoute: target.route)
                 }
+            }
+            .sheet(item: $activeAlertTarget) { target in
+                BusAlertSheet(target: target, manager: busAlerts)
             }
         }
     }
@@ -453,21 +458,36 @@ struct BusMapScreen: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let board = model.stopBoard, !board.routes.isEmpty {
             let dupRoutes = duplicateRouteCounts(board.routes)
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    ForEach(board.routes) { item in
-                        let membershipKey = BusMapModel.membershipKey(stopId: stop.id, branch: item.branch)
-                        routeBoardRow(
-                            stop: stop,
-                            item: item,
-                            showBranchDisambiguator: (dupRoutes[item.branch.route] ?? 0) > 1,
-                            isUniqueAtStop: model.isProvenUniqueAtStop(stopId: stop.id, branch: item.branch),
-                            isResolvingMembership: model.resolvingMembershipKeys.contains(membershipKey),
-                            isHighlighted: model.highlightedRoute == item.branch.route)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(board.routes) { item in
+                            let membershipKey = BusMapModel.membershipKey(stopId: stop.id, branch: item.branch)
+                            routeBoardRow(
+                                stop: stop,
+                                item: item,
+                                showBranchDisambiguator: (dupRoutes[item.branch.route] ?? 0) > 1,
+                                isUniqueAtStop: model.isProvenUniqueAtStop(stopId: stop.id, branch: item.branch),
+                                isResolvingMembership: model.resolvingMembershipKeys.contains(membershipKey),
+                                isHighlighted: model.matchesHighlight(item.branch))
+                            .id(item.id)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                }
+                .onChange(of: board.routes.map(\.id)) { _, _ in
+                    if let matched = board.routes.first(where: { model.matchesHighlight($0.branch) }) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(matched.id, anchor: .top)
+                        }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .onAppear {
+                    if let matched = board.routes.first(where: { model.matchesHighlight($0.branch) }) {
+                        proxy.scrollTo(matched.id, anchor: .top)
+                    }
+                }
             }
         } else {
             VStack(spacing: 8) {
@@ -585,6 +605,12 @@ struct BusMapScreen: View {
                 .buttonStyle(.plain)
 
                 Spacer()
+
+                if let alertTarget = BusAlertTarget.from(stop: stop, item: item) {
+                    BusAlertBellButton(target: alertTarget, manager: busAlerts) {
+                        activeAlertTarget = alertTarget
+                    }
+                }
 
                 Button {
                     handleAddRouteTap(stop: stop, item: item)
@@ -750,9 +776,24 @@ struct BusMapScreen: View {
         applyPendingBusFocusIfReady()
     }
 
-    private func selectAndFocusStop(_ stop: TransitCatalog.KMBStop, highlightRoute: String? = nil) {
+    private func selectAndFocusStop(
+        _ stop: TransitCatalog.KMBStop,
+        highlightRoute: String? = nil,
+        highlightDir: String? = nil,
+        highlightServiceType: String? = nil,
+        highlightSeq: Int? = nil
+    ) {
         model.selectedStop = stop
         model.highlightedRoute = highlightRoute?.uppercased()
+        if let route = highlightRoute, !route.isEmpty {
+            model.highlightedBranch = BusMapModel.HighlightedBranch(
+                route: route.uppercased(),
+                dir: highlightDir?.uppercased(),
+                serviceType: highlightServiceType,
+                seq: highlightSeq)
+        } else {
+            model.highlightedBranch = nil
+        }
         model.focusRequest = MapFocus(lat: stop.lat, lng: stop.long)
     }
 
@@ -760,7 +801,12 @@ struct BusMapScreen: View {
         guard let req = router.busFocusRequest, req.token != lastHandledFocusToken else { return }
         guard let stop = stopStore.stop(id: req.stopId) else { return }
         lastHandledFocusToken = req.token
-        selectAndFocusStop(stop, highlightRoute: req.route)
+        selectAndFocusStop(
+            stop,
+            highlightRoute: req.route,
+            highlightDir: req.dir,
+            highlightServiceType: req.serviceType,
+            highlightSeq: req.stopSeq)
     }
 
     private func loadSelectedStopETAsLoop() async {
@@ -1057,8 +1103,16 @@ private struct KMBRouteStopsSheet: View {
 
 @MainActor
 final class BusMapModel: ObservableObject {
+    struct HighlightedBranch: Equatable {
+        let route: String
+        let dir: String?
+        let serviceType: String?
+        let seq: Int?
+    }
+
     @Published var selectedStop: TransitCatalog.KMBStop?
     @Published var highlightedRoute: String?
+    @Published var highlightedBranch: HighlightedBranch?
     @Published var stopBoard: KMBStopBoardSnapshot?
     @Published var isLoadingETA = false
     @Published var etaLoadFailed = false
@@ -1068,6 +1122,17 @@ final class BusMapModel: ObservableObject {
     @Published var focusRequest: MapFocus?
     @Published var canonicalMemberships: [String: KMBStopVisitMembership] = [:]
     @Published var resolvingMembershipKeys: Set<String> = []
+
+    func matchesHighlight(_ branch: KMBBranchKey) -> Bool {
+        guard let target = highlightedBranch else {
+            return highlightedRoute == branch.route
+        }
+        guard branch.route == target.route else { return false }
+        if let dir = target.dir, !dir.isEmpty, branch.dir != dir { return false }
+        if let st = target.serviceType, !st.isEmpty, branch.serviceType != st { return false }
+        if let seq = target.seq, seq > 0, branch.seq > 0, branch.seq != seq { return false }
+        return true
+    }
 
     static func membershipKey(stopId: String, branch: KMBBranchKey) -> String {
         "\(stopId)|\(branch.route)|\(branch.dir)|\(branch.serviceType)"
@@ -1283,6 +1348,7 @@ private struct BusStopMapView: UIViewRepresentable {
                 if model.selectedStop?.id != stopAnn.stop.id {
                     model.selectedStop = stopAnn.stop
                     model.highlightedRoute = nil
+                    model.highlightedBranch = nil
                 }
             } else if let cluster = view.annotation as? MKClusterAnnotation {
                 mapView.showAnnotations(cluster.memberAnnotations, animated: true)

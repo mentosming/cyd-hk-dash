@@ -16,6 +16,7 @@ struct TransitDisplayLine {
     var destName: String? = nil
     var dir: String? = nil
     var serviceType: String? = nil
+    var stopSeq: Int? = nil
 }
 
 // MARK: - 隧道收費
@@ -487,6 +488,8 @@ struct TransitCardView: View {
     var isCompact: Bool = false
     var onConfigure: (() -> Void)? = nil
     var onOpenMapStop: ((TransitDisplayLine) -> Void)? = nil
+    var busAlerts: BusAlertManager? = nil
+    var onOpenBusAlert: ((BusAlertTarget) -> Void)? = nil
 
     private var isSingleKMBBoard: Bool {
         lines.count == 1 && lines.first?.op == "kmb"
@@ -516,6 +519,7 @@ struct TransitCardView: View {
         }()
         let exactStopName = line.stopName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isSpecial = (line.serviceType?.isEmpty == false) && line.serviceType != "1"
+        let alertTarget = BusAlertTarget.from(displayLine: line)
 
         return VStack(spacing: 0) {
             if isCompact {
@@ -553,18 +557,25 @@ struct TransitCardView: View {
 
                     heroPrimaryETA(line, compact: true)
 
-                    if let stopId = line.stopId, !stopId.isEmpty, let onOpenMapStop {
-                        Button { onOpenMapStop(line) } label: {
-                            Label("地圖睇站", systemImage: "map.fill")
-                                .font(Brand.textMedium(11, relativeTo: .caption2))
-                                .foregroundStyle(Brand.kmbRed)
-                                .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(Brand.ivoryCard, in: Capsule())
-                                .overlay(Capsule().strokeBorder(Brand.stationPinkBorder.opacity(0.6), lineWidth: 1))
+                    HStack(spacing: 6) {
+                        if let stopId = line.stopId, !stopId.isEmpty, let onOpenMapStop {
+                            Button { onOpenMapStop(line) } label: {
+                                Label("地圖睇站", systemImage: "map.fill")
+                                    .font(Brand.textMedium(11, relativeTo: .caption2))
+                                    .foregroundStyle(Brand.kmbRed)
+                                    .padding(.horizontal, 8).padding(.vertical, 4)
+                                    .background(Brand.ivoryCard, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(Brand.stationPinkBorder.opacity(0.6), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("喺地圖睇\(exactStopName.isEmpty ? routeTitle : exactStopName)巴士站")
+                            .accessibilityHint("切換去地圖並揀選同一個巴士站")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("喺地圖睇\(exactStopName.isEmpty ? routeTitle : exactStopName)巴士站")
-                        .accessibilityHint("切換去地圖並揀選同一個巴士站")
+                        if let alertTarget, let busAlerts, let onOpenBusAlert {
+                            BusAlertBellButton(target: alertTarget, manager: busAlerts, compact: true) {
+                                onOpenBusAlert(alertTarget)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -584,6 +595,11 @@ struct TransitCardView: View {
                                     .overlay(Capsule().strokeBorder(Brand.stationPinkBorder.opacity(0.55), lineWidth: 1))
                             }
                             Spacer(minLength: 2)
+                            if let alertTarget, let busAlerts, let onOpenBusAlert {
+                                BusAlertBellButton(target: alertTarget, manager: busAlerts) {
+                                    onOpenBusAlert(alertTarget)
+                                }
+                            }
                             if let stopId = line.stopId, !stopId.isEmpty, let onOpenMapStop {
                                 Button { onOpenMapStop(line) } label: {
                                     Label("地圖睇站", systemImage: "map.fill")

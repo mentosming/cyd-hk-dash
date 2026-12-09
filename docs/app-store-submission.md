@@ -121,3 +121,15 @@ No data collected — location never leaves your phone.
 - [ ] Archive 用 Release config，確認 widget extension 有 embed
 - [ ] Screenshots 6.9" + 6.5"
 - [ ] Demo 影片 attach 落 Review Notes
+
+## 巴士到站提醒 APNs 配置（Stage B，可選）
+
+- **預設 build / Simulator XCTest**：`HKCarDash` target 預設 `HKCARDASH_ENTITLEMENTS=HKCarDash/HKCarDash.entitlements`（不含 `aps-environment`）及空白 `BUS_ALERTS_BASE_URL`，唔會影響未配置或模擬器測試，亦唔會 hardcode 任何 production URL 或 APNs 憑證；`HKCarDashWidgets` 永遠只保留自身 App Group entitlements。
+- **啟用 APNs 實機 build（只套用於 App target，切勿用全域 `CODE_SIGN_ENTITLEMENTS`）**：
+  1. 喺 Apple Developer Portal 為 `com.kmai.hkcardash` 開啟 **Push Notifications** capability，並於伺服器端配置 APNs `.p8` 金鑰及各自嘅 Sandbox / Production APNs endpoint（APNs provider 憑證只放伺服器，唔入 Git / App）。
+  2. Build 時只透過 app target 變數 `HKCARDASH_ENTITLEMENTS`（或喺 Xcode 僅修改 `HKCarDash` target 嘅 Build Settings）指定可選 entitlements 同 HTTPS 伺服器地址，切勿於 `xcodebuild` 傳入全域 `CODE_SIGN_ENTITLEMENTS=...`（否則會誤覆蓋 `HKCarDashWidgets`）：
+     - Debug（APNs Sandbox，`APS_ENVIRONMENT=development`）：
+       `xcodebuild ... HKCARDASH_ENTITLEMENTS=HKCarDash/HKCarDash-APNs.entitlements BUS_ALERTS_BASE_URL=https://<your-sandbox-alerts-host>`
+     - Release（APNs Production，`APS_ENVIRONMENT=production`）：
+       `xcodebuild ... -configuration Release HKCARDASH_ENTITLEMENTS=HKCarDash/HKCarDash-APNs.entitlements BUS_ALERTS_BASE_URL=https://<your-prod-alerts-host>`
+  3. 更改 `ios-app/project.yml` 或新增 `.swift` 檔後，須先跑 `cd ios-app && xcodegen generate` 重新生成 `.xcodeproj`。
