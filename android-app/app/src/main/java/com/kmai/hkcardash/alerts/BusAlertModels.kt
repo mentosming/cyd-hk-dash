@@ -7,9 +7,16 @@ import com.kmai.hkcardash.data.kmb.KmbSelection
 import com.kmai.hkcardash.data.kmb.KmbStopInfo
 import com.kmai.hkcardash.data.kmb.KmbStopRouteEta
 import kotlinx.serialization.Serializable
+import com.kmai.hkcardash.domain.HkTimeFormat
 import java.net.URI
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 /**
@@ -163,6 +170,95 @@ object BusAlertCanonical {
 
     fun directionLabelTc(direction: String): String =
         if (direction.equals("I", ignoreCase = true)) "回程" else "去程"
+
+    /**
+     * Next Hong Kong half-hour after [nowEpochMillis], then a 30-minute window.
+     * An exact :00 or :30 boundary moves forward so the start is still in the future.
+     */
+    fun nextHalfHourWindow(nowEpochMillis: Long): BusAlertNotifyWindow {
+        val now = Instant.ofEpochMilli(nowEpochMillis).atZone(HkTimeFormat.HK_ZONE)
+        val truncated = now.truncatedTo(ChronoUnit.MINUTES)
+        val remainder = truncated.minute % 30
+        val minutesToAdd = if (remainder == 0) 30L else (30 - remainder).toLong()
+        val start = truncated.plusMinutes(minutesToAdd)
+        val end = start.plusMinutes(30)
+        return BusAlertNotifyWindow(
+            notifyFromEpochMillis = start.toInstant().toEpochMilli(),
+            notifyUntilEpochMillis = end.toInstant().toEpochMilli(),
+        )
+    }
+}
+
+/**
+ * Half-open Hong Kong notification window: [notifyFrom] inclusive, [notifyUntil] exclusive.
+ * Instants are stored as epoch millis; the wire form is offset-aware ISO-8601 in Asia/Hong_Kong.
+ */
+data class BusAlertNotifyWindow(
+    val notifyFromEpochMillis: Long,
+    val notifyUntilEpochMillis: Long,
+) {
+    fun validationError(nowEpochMillis: Long): String? = when {
+        notifyUntilEpochMillis <= notifyFromEpochMillis ->
+            "結束時間必須晚於開始時間。跨午夜請把結束日期改為翌日。"
+        notifyUntilEpochMillis <= nowEpochMillis ->
+            "結束時間必須係未來（香港時間）。"
+        notifyUntilEpochMillis - notifyFromEpochMillis > WINDOW_DAY_MILLIS ||
+            notifyUntilEpochMillis - nowEpochMillis > 7 * WINDOW_DAY_MILLIS ->
+            "提醒時段最多 24 小時，結束時間須在未來 7 日內。"
+        else -> null
+    }
+
+    fun toWireIso(): Pair<String, String> {
+        val from = Instant.ofEpochMilli(notifyFromEpochMillis).atZone(HkTimeFormat.HK_ZONE)
+        val until = Instant.ofEpochMilli(notifyUntilEpochMillis).atZone(HkTimeFormat.HK_ZONE)
+        return WIRE_OFFSET.format(from) to WIRE_OFFSET.format(until)
+    }
+
+    fun summaryTc(): String {
+        val from = Instant.ofEpochMilli(notifyFromEpochMillis).atZone(HkTimeFormat.HK_ZONE)
+        val until = Instant.ofEpochMilli(notifyUntilEpochMillis).atZone(HkTimeFormat.HK_ZONE)
+        val sameDay = from.toLocalDate() == until.toLocalDate()
+        return if (sameDay) {
+            "${DATE_MD.format(from)} ${CLOCK.format(from)}–${CLOCK.format(until)}"
+        } else {
+            "${DATE_MD.format(from)} ${CLOCK.format(from)}–${DATE_MD.format(until)} ${CLOCK.format(until)}"
+        }
+    }
+
+    companion object {
+        private const val WINDOW_DAY_MILLIS = 86_400_000L
+        private val WIRE_OFFSET: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
+        private val DATE_MD: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("M月d日")
+        private val CLOCK: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("HH:mm")
+
+        fun fromOptionalIso(notifyFromIso: String?, notifyUntilIso: String?): BusAlertNotifyWindow? {
+            val from = BusAlertCanonical.parseIsoEpochMillis(notifyFromIso) ?: return null
+            val until = BusAlertCanonical.parseIsoEpochMillis(notifyUntilIso) ?: return null
+            if (until <= from) return null
+            return BusAlertNotifyWindow(from, until)
+        }
+
+        fun combineHongKong(date: LocalDate, hour: Int, minute: Int): Long =
+            ZonedDateTime.of(date, LocalTime.of(hour, minute), HkTimeFormat.HK_ZONE)
+                .toInstant()
+                .toEpochMilli()
+
+        fun hongKongDate(epochMillis: Long): LocalDate =
+            Instant.ofEpochMilli(epochMillis).atZone(HkTimeFormat.HK_ZONE).toLocalDate()
+
+        fun hongKongTime(epochMillis: Long): LocalTime =
+            Instant.ofEpochMilli(epochMillis).atZone(HkTimeFormat.HK_ZONE).toLocalTime()
+
+        /** Material date picker selection is a UTC local-date epoch, independent of the device zone. */
+        fun dateToPickerMillis(date: LocalDate): Long =
+            date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+        fun pickerMillisToDate(millis: Long): LocalDate =
+            Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+    }
 }
 
 @Serializable
@@ -281,7 +377,12 @@ data class BusAlertRecord(
     val serviceType: Int,
     val stopSequence: Int? = null,
     val leadMinutes: Int,
+    val notifyFromIso: String? = null,
+    val notifyUntilIso: String? = null,
 ) {
+    val notifyWindow: BusAlertNotifyWindow?
+        get() = BusAlertNotifyWindow.fromOptionalIso(notifyFromIso, notifyUntilIso)
+
     val targetKey: String
         get() = BusAlertCanonical.canonicalTargetKey(
             route = route,

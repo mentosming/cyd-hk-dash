@@ -189,6 +189,64 @@ class BusAlertsApiClient(
         return mapAlertResponse(response, allowEmptyCancel = false)
     }
 
+    /**
+     * Creates a scheduled window alert. Never falls back to the immediate `/alerts/` PUT:
+     * a legacy server that does not know this path must not silently arm an instant alert.
+     */
+    suspend fun upsertScheduledAlert(
+        credentials: InstallationCredentials,
+        alertId: String,
+        target: BusAlertTarget,
+        leadMinutes: Int,
+        notifyWindow: BusAlertNotifyWindow,
+    ): BusAlertsApiResult<BusAlertRecord> {
+        if (!InstallationCredentials.isValid(credentials.installId, credentials.secret)) {
+            return BusAlertsApiResult.AuthError(400, "裝置憑證格式無效")
+        }
+        val normalizedAlertId = BusAlertCanonical.normalizeUuid(alertId)
+            ?: return BusAlertsApiResult.ValidationError("提醒編號格式無效")
+        val normalizedStopId = BusAlertCanonical.normalizeStopId(target.stopId)
+            ?: return BusAlertsApiResult.ValidationError("車站編號格式無效")
+        val normalizedRoute = BusAlertCanonical.normalizeRoute(target.route)
+            ?: return BusAlertsApiResult.ValidationError("路線編號格式無效")
+        val normalizedDirection = BusAlertCanonical.normalizeDirection(target.direction)
+            ?: return BusAlertsApiResult.ValidationError("方向格式無效")
+        val normalizedServiceType = BusAlertCanonical.normalizeServiceType(target.serviceType)
+            ?: return BusAlertsApiResult.ValidationError("班次類型無效")
+        val normalizedLead = BusAlertCanonical.normalizeLeadMinutes(leadMinutes)
+            ?: return BusAlertsApiResult.ValidationError("提醒提前時間必須為 3、5 或 10 分鐘")
+        if (target.stopSequence != null && target.stopSequence < 1) {
+            return BusAlertsApiResult.ValidationError("站序格式無效")
+        }
+        if (notifyWindow.notifyUntilEpochMillis <= notifyWindow.notifyFromEpochMillis) {
+            return BusAlertsApiResult.ValidationError("結束時間必須晚於開始時間。")
+        }
+
+        val (notifyFrom, notifyUntil) = notifyWindow.toWireIso()
+        val payload = buildJsonObject {
+            put("stopId", normalizedStopId)
+            put("route", normalizedRoute)
+            put("direction", normalizedDirection)
+            put("serviceType", normalizedServiceType)
+            target.stopSequence?.let { put("stopSequence", it) }
+            put("leadMinutes", normalizedLead)
+            put("notifyFrom", notifyFrom)
+            put("notifyUntil", notifyUntil)
+        }.toString()
+
+        val response = executeSafely(
+            method = "PUT",
+            path = "/v1/installations/${credentials.installId}/scheduled-alerts/$normalizedAlertId",
+            bearerSecret = credentials.secret,
+            jsonBody = payload,
+        ) ?: return BusAlertsApiResult.NetworkError("無法連接到站提醒伺服器，請重試")
+
+        if (response.statusCode == 404 || response.statusCode == 405) {
+            return BusAlertsApiResult.NotFound("伺服器尚未支援指定時段提醒，未有改為即時提醒。")
+        }
+        return mapAlertResponse(response, allowEmptyCancel = false)
+    }
+
     suspend fun getAlert(
         credentials: InstallationCredentials,
         alertId: String,
@@ -340,6 +398,14 @@ class BusAlertsApiClient(
         val leadMinutes = BusAlertCanonical.normalizeLeadMinutes(
             alertObj.scalarAsString("leadMinutes")?.toIntOrNull()
         ) ?: return null
+        val notifyFromIso = alertObj.stringOrNull("notifyFrom")?.trim()?.takeIf { it.isNotEmpty() }
+        val notifyUntilIso = alertObj.stringOrNull("notifyUntil")?.trim()?.takeIf { it.isNotEmpty() }
+        if (notifyFromIso != null && BusAlertCanonical.parseIsoEpochMillis(notifyFromIso) == null) return null
+        if (notifyUntilIso != null && BusAlertCanonical.parseIsoEpochMillis(notifyUntilIso) == null) return null
+        if (notifyFromIso != null || notifyUntilIso != null) {
+            val window = BusAlertNotifyWindow.fromOptionalIso(notifyFromIso, notifyUntilIso) ?: return null
+            if (window.notifyUntilEpochMillis != expiresAtEpochMillis) return null
+        }
 
         return BusAlertRecord(
             id = id,
@@ -352,6 +418,8 @@ class BusAlertsApiClient(
             serviceType = serviceType,
             stopSequence = stopSequence,
             leadMinutes = leadMinutes,
+            notifyFromIso = notifyFromIso,
+            notifyUntilIso = notifyUntilIso,
         )
     }
 

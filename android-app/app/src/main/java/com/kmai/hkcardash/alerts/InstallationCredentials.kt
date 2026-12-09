@@ -69,7 +69,21 @@ data class PendingArmAttempt(
     val alertId: String,
     val leadMinutes: Int,
     val stopSequence: Int? = null,
-)
+    val notifyFromIso: String? = null,
+    val notifyUntilIso: String? = null,
+) {
+    val notifyWindow: BusAlertNotifyWindow?
+        get() = BusAlertNotifyWindow.fromOptionalIso(notifyFromIso, notifyUntilIso)
+
+    fun sameArmIdentity(
+        leadMinutes: Int,
+        stopSequence: Int?,
+        notifyWindow: BusAlertNotifyWindow?,
+    ): Boolean {
+        if (this.leadMinutes != leadMinutes || this.stopSequence != stopSequence) return false
+        return this.notifyWindow == notifyWindow
+    }
+}
 
 @Serializable
 internal data class PersistedBusAlertsBundle(

@@ -34,8 +34,14 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -45,6 +51,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,8 +75,10 @@ import androidx.core.app.NotificationManagerCompat
 import com.kmai.hkcardash.alerts.BusAlertCanonical
 import com.kmai.hkcardash.alerts.BusAlertConfig
 import com.kmai.hkcardash.alerts.BusAlertNotificationHelper
+import com.kmai.hkcardash.alerts.BusAlertNotifyWindow
 import com.kmai.hkcardash.alerts.BusAlertRecord
 import com.kmai.hkcardash.alerts.BusAlertState
+import com.kmai.hkcardash.ui.today.BusAlertArmMode
 import com.kmai.hkcardash.domain.HkTimeFormat
 import com.kmai.hkcardash.ui.theme.HkPalette
 import com.kmai.hkcardash.ui.theme.YaugakDisplayFontFamily
@@ -215,6 +227,8 @@ fun BusAlertBottomSheet(
     nowEpochMillis: Long,
     onDismiss: () -> Unit,
     onSelectLeadMinutes: (Int) -> Unit,
+    onSelectArmMode: (BusAlertArmMode) -> Unit,
+    onChangeNotifyEndpoint: (isUntil: Boolean, epochMillis: Long) -> Unit,
     onPermissionResult: (Boolean) -> Unit,
     onConfirmArm: () -> Unit,
     onCancelAlert: () -> Unit,
@@ -492,8 +506,23 @@ fun BusAlertBottomSheet(
                 )
             }
 
-            // Lead time selection (3 / 5 / 10, default 5) when not currently armed or sending
             if (!isArmed && !isSending) {
+                AlertModeSelector(
+                    mode = sheetState.armMode,
+                    enabled = !isBusy,
+                    onSelect = onSelectArmMode,
+                )
+                if (sheetState.armMode == BusAlertArmMode.SCHEDULED) {
+                    val defaults = BusAlertCanonical.nextHalfHourWindow(nowEpochMillis)
+                    val fromMillis = sheetState.notifyFromEpochMillis ?: defaults.notifyFromEpochMillis
+                    val untilMillis = sheetState.notifyUntilEpochMillis ?: defaults.notifyUntilEpochMillis
+                    ScheduledWindowFields(
+                        fromEpochMillis = fromMillis,
+                        untilEpochMillis = untilMillis,
+                        enabled = !isBusy,
+                        onChange = onChangeNotifyEndpoint,
+                    )
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "預計到站前幾分鐘提醒（預設 5 分鐘）",
@@ -686,7 +715,11 @@ fun BusAlertBottomSheet(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "設定單次提醒（提前 ${sheetState.selectedLeadMinutes} 分鐘）",
+                                text = if (sheetState.armMode == BusAlertArmMode.SCHEDULED) {
+                                    "設定指定時段（提前 ${sheetState.selectedLeadMinutes} 分鐘）"
+                                } else {
+                                    "設定單次提醒（提前 ${sheetState.selectedLeadMinutes} 分鐘）"
+                                },
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.sp,
                                 textAlign = TextAlign.Center,
@@ -700,15 +733,251 @@ fun BusAlertBottomSheet(
 }
 
 @Composable
+private fun AlertModeSelector(
+    mode: BusAlertArmMode,
+    enabled: Boolean,
+    onSelect: (BusAlertArmMode) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "提醒方式",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = HkPalette.DarkInk,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                BusAlertArmMode.INSTANT to "即時提醒",
+                BusAlertArmMode.SCHEDULED to "指定時段",
+            ).forEach { (value, label) ->
+                val selected = mode == value
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) HkPalette.DarkInk else HkPalette.CardCream,
+                    border = BorderStroke(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) HkPalette.DarkInk else HkPalette.DarkInk.copy(alpha = 0.35f),
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .selectable(
+                            selected = selected,
+                            enabled = enabled,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(value) },
+                        ),
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            fontFamily = YaugakDisplayFontFamily,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            textAlign = TextAlign.Center,
+                            color = if (selected) Color.White else HkPalette.DarkInk,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private enum class WindowField { FROM_DATE, FROM_TIME, UNTIL_DATE, UNTIL_TIME }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScheduledWindowFields(
+    fromEpochMillis: Long,
+    untilEpochMillis: Long,
+    enabled: Boolean,
+    onChange: (isUntil: Boolean, epochMillis: Long) -> Unit,
+) {
+    var picking by remember { mutableStateOf<WindowField?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "通知時段（香港時間）",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = HkPalette.DarkInk,
+        )
+        WindowEndpointRow(
+            label = "開始",
+            epochMillis = fromEpochMillis,
+            enabled = enabled,
+            onPickDate = { picking = WindowField.FROM_DATE },
+            onPickTime = { picking = WindowField.FROM_TIME },
+        )
+        WindowEndpointRow(
+            label = "結束",
+            epochMillis = untilEpochMillis,
+            enabled = enabled,
+            onPickDate = { picking = WindowField.UNTIL_DATE },
+            onPickTime = { picking = WindowField.UNTIL_TIME },
+        )
+        Text(
+            text = "開始包括、結束不包括。跨午夜請把結束日期改為翌日。",
+            fontSize = 12.sp,
+            color = HkPalette.MutedInk,
+            lineHeight = 16.sp,
+        )
+    }
+
+    val active = picking
+    if (active == WindowField.FROM_DATE || active == WindowField.UNTIL_DATE) {
+        val isUntil = active == WindowField.UNTIL_DATE
+        val current = if (isUntil) untilEpochMillis else fromEpochMillis
+        val date = BusAlertNotifyWindow.hongKongDate(current)
+        val time = BusAlertNotifyWindow.hongKongTime(current)
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = BusAlertNotifyWindow.dateToPickerMillis(date),
+        )
+        DatePickerDialog(
+            onDismissRequest = { picking = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    val selected = pickerState.selectedDateMillis
+                    if (selected != null) {
+                        val pickedDate = BusAlertNotifyWindow.pickerMillisToDate(selected)
+                        onChange(
+                            isUntil,
+                            BusAlertNotifyWindow.combineHongKong(pickedDate, time.hour, time.minute),
+                        )
+                    }
+                    picking = null
+                }) { Text("確定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { picking = null }) { Text("取消") }
+            },
+        ) {
+            DatePicker(state = pickerState)
+        }
+    } else if (active == WindowField.FROM_TIME || active == WindowField.UNTIL_TIME) {
+        val isUntil = active == WindowField.UNTIL_TIME
+        val current = if (isUntil) untilEpochMillis else fromEpochMillis
+        val date = BusAlertNotifyWindow.hongKongDate(current)
+        val time = BusAlertNotifyWindow.hongKongTime(current)
+        val pickerState = rememberTimePickerState(
+            initialHour = time.hour,
+            initialMinute = time.minute,
+            is24Hour = true,
+        )
+        DatePickerDialog(
+            onDismissRequest = { picking = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    onChange(
+                        isUntil,
+                        BusAlertNotifyWindow.combineHongKong(date, pickerState.hour, pickerState.minute),
+                    )
+                    picking = null
+                }) { Text("確定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { picking = null }) { Text("取消") }
+            },
+        ) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                TimePicker(state = pickerState)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WindowEndpointRow(
+    label: String,
+    epochMillis: Long,
+    enabled: Boolean,
+    onPickDate: () -> Unit,
+    onPickTime: () -> Unit,
+) {
+    val date = BusAlertNotifyWindow.hongKongDate(epochMillis)
+    val time = BusAlertNotifyWindow.hongKongTime(epochMillis)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.width(36.dp),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = HkPalette.DarkInk,
+        )
+        OutlinedButton(
+            onClick = onPickDate,
+            enabled = enabled,
+            modifier = Modifier
+                .weight(1.2f)
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = "$label 日期，香港時間 ${date.monthValue}月${date.dayOfMonth}日" },
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.35f)),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = "${date.monthValue}月${date.dayOfMonth}日",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = HkPalette.DarkInk,
+            )
+        }
+        OutlinedButton(
+            onClick = onPickTime,
+            enabled = enabled,
+            modifier = Modifier
+                .weight(0.8f)
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = "$label 時間，香港時間 %02d:%02d".format(time.hour, time.minute) },
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.35f)),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = "%02d:%02d".format(time.hour, time.minute),
+                fontFamily = YaugakDisplayFontFamily,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = HkPalette.DarkInk,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ExistingAlertStateBanner(
     record: BusAlertRecord,
     effectiveState: BusAlertState,
 ) {
     val expiryHm = HkTimeFormat.formatClockHm(record.expiresAtEpochMillis)
+    val window = record.notifyWindow
+    val windowBody = window?.let {
+        "通知時段 ${it.summaryTc()}（香港時間，開始包括、結束不包括）。"
+    }
     when (effectiveState) {
         BusAlertState.ARMED -> AlertNoticeBanner(
-            title = "已設定提醒 · 提前 ${record.leadMinutes} 分鐘",
-            body = "伺服器已確認此單次提醒，最遲於 $expiryHm 自動失效；只提醒下一班實時班次。",
+            title = if (window != null) {
+                "已設定指定時段 · 提前 ${record.leadMinutes} 分鐘"
+            } else {
+                "已設定提醒 · 提前 ${record.leadMinutes} 分鐘"
+            },
+            body = if (window != null) {
+                "$windowBody 只提醒時段內第一班符合提前時間的實時班次，最遲於 $expiryHm 結束。"
+            } else {
+                "伺服器已確認此單次提醒，最遲於 $expiryHm 自動失效；只提醒下一班實時班次。"
+            },
             containerColor = HkPalette.LiveJadeTint,
             borderColor = HkPalette.LiveJade.copy(alpha = 0.55f),
             titleColor = HkPalette.LiveJade,

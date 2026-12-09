@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.kmai.hkcardash.alerts.BusAlertActionResult
 import com.kmai.hkcardash.alerts.BusAlertCanonical
 import com.kmai.hkcardash.alerts.BusAlertConfig
+import com.kmai.hkcardash.alerts.BusAlertNotifyWindow
 import com.kmai.hkcardash.alerts.BusAlertRecord
 import com.kmai.hkcardash.alerts.BusAlertRuntime
 import com.kmai.hkcardash.alerts.BusAlertTarget
@@ -218,9 +219,17 @@ data class BusMapUiState(
     }
 }
 
+enum class BusAlertArmMode {
+    INSTANT,
+    SCHEDULED,
+}
+
 data class BusAlertSheetUiState(
     val target: BusAlertTarget? = null,
     val selectedLeadMinutes: Int = BusAlertCanonical.DEFAULT_LEAD_MINUTES,
+    val armMode: BusAlertArmMode = BusAlertArmMode.INSTANT,
+    val notifyFromEpochMillis: Long? = null,
+    val notifyUntilEpochMillis: Long? = null,
     val isLoadingStatus: Boolean = false,
     val isSubmitting: Boolean = false,
     val isCancelling: Boolean = false,
@@ -1588,6 +1597,9 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         val initialLead = existing?.leadMinutes
             ?.takeIf { it in BusAlertCanonical.VALID_LEAD_MINUTES }
             ?: BusAlertCanonical.DEFAULT_LEAD_MINUTES
+        val savedWindow = existing?.takeIf { it.effectiveState(_uiState.value.nowEpochMillis).isActiveOnServer }
+            ?.notifyWindow
+        val initialMode = if (savedWindow != null) BusAlertArmMode.SCHEDULED else BusAlertArmMode.INSTANT
         val shouldShowLoading = existing != null &&
             !existing.state.isTerminal &&
             alertRepository.config.isFullyConfigured
@@ -1599,6 +1611,9 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                 alertSheet = BusAlertSheetUiState(
                     target = target,
                     selectedLeadMinutes = initialLead,
+                    armMode = initialMode,
+                    notifyFromEpochMillis = savedWindow?.notifyFromEpochMillis,
+                    notifyUntilEpochMillis = savedWindow?.notifyUntilEpochMillis,
                     isLoadingStatus = shouldShowLoading,
                     isSubmitting = false,
                     isCancelling = false,
@@ -1661,6 +1676,41 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectAlertArmMode(mode: BusAlertArmMode) {
+        _uiState.update { current ->
+            val sheet = current.alertSheet
+            val needsDefault = mode == BusAlertArmMode.SCHEDULED &&
+                (sheet.notifyFromEpochMillis == null || sheet.notifyUntilEpochMillis == null)
+            val defaults = if (needsDefault) {
+                BusAlertCanonical.nextHalfHourWindow(current.nowEpochMillis)
+            } else {
+                null
+            }
+            current.copy(
+                alertSheet = sheet.copy(
+                    armMode = mode,
+                    notifyFromEpochMillis = defaults?.notifyFromEpochMillis ?: sheet.notifyFromEpochMillis,
+                    notifyUntilEpochMillis = defaults?.notifyUntilEpochMillis ?: sheet.notifyUntilEpochMillis,
+                    errorMessage = null,
+                    infoMessage = null,
+                )
+            )
+        }
+    }
+
+    fun updateAlertNotifyEndpoint(isUntil: Boolean, epochMillis: Long) {
+        _uiState.update { current ->
+            val sheet = current.alertSheet
+            current.copy(
+                alertSheet = if (isUntil) {
+                    sheet.copy(notifyUntilEpochMillis = epochMillis, errorMessage = null, infoMessage = null)
+                } else {
+                    sheet.copy(notifyFromEpochMillis = epochMillis, errorMessage = null, infoMessage = null)
+                }
+            )
+        }
+    }
+
     fun selectAlertLeadMinutes(leadMinutes: Int) {
         val normalized = BusAlertCanonical.normalizeLeadMinutes(leadMinutes) ?: return
         _uiState.update {
@@ -1704,6 +1754,37 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         if (sheet.isSubmitting || sheet.isCancelling || alertActionJob?.isActive == true) return
 
         val leadMinutes = sheet.selectedLeadMinutes
+        val notifyWindow = if (sheet.armMode == BusAlertArmMode.SCHEDULED) {
+            val from = sheet.notifyFromEpochMillis
+            val until = sheet.notifyUntilEpochMillis
+            if (from == null || until == null) {
+                _uiState.update {
+                    it.copy(
+                        alertSheet = it.alertSheet.copy(
+                            errorMessage = "請設定通知開始同結束時間。",
+                            infoMessage = null,
+                        )
+                    )
+                }
+                return
+            }
+            val window = BusAlertNotifyWindow(from, until)
+            val windowError = window.validationError(_uiState.value.nowEpochMillis)
+            if (windowError != null) {
+                _uiState.update {
+                    it.copy(
+                        alertSheet = it.alertSheet.copy(
+                            errorMessage = windowError,
+                            infoMessage = null,
+                        )
+                    )
+                }
+                return
+            }
+            window
+        } else {
+            null
+        }
         alertActionJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -1715,20 +1796,34 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            val result = alertRepository.armAlert(target = target, leadMinutes = leadMinutes)
+            val result = alertRepository.armAlert(
+                target = target,
+                leadMinutes = leadMinutes,
+                notifyWindow = notifyWindow,
+            )
             _uiState.update { current ->
                 if (current.alertSheet.target?.targetKey != target.targetKey) {
                     current
                 } else {
                     when (result) {
-                        is BusAlertActionResult.Confirmed -> current.copy(
-                            alertSheet = current.alertSheet.copy(
-                                isSubmitting = false,
-                                selectedLeadMinutes = result.record.leadMinutes,
-                                errorMessage = null,
-                                infoMessage = "已確認設定單次到站提醒（提前 ${result.record.leadMinutes} 分鐘）。",
+                        is BusAlertActionResult.Confirmed -> {
+                            val saved = result.record.notifyWindow
+                            current.copy(
+                                alertSheet = current.alertSheet.copy(
+                                    isSubmitting = false,
+                                    selectedLeadMinutes = result.record.leadMinutes,
+                                    armMode = if (saved != null) BusAlertArmMode.SCHEDULED else BusAlertArmMode.INSTANT,
+                                    notifyFromEpochMillis = saved?.notifyFromEpochMillis,
+                                    notifyUntilEpochMillis = saved?.notifyUntilEpochMillis,
+                                    errorMessage = null,
+                                    infoMessage = if (saved != null) {
+                                        "已確認設定指定時段提醒（${saved.summaryTc()}，提前 ${result.record.leadMinutes} 分鐘）。"
+                                    } else {
+                                        "已確認設定單次到站提醒（提前 ${result.record.leadMinutes} 分鐘）。"
+                                    },
+                                )
                             )
-                        )
+                        }
                         is BusAlertActionResult.MissingConfig -> current.copy(
                             alertSheet = current.alertSheet.copy(
                                 isSubmitting = false,

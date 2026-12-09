@@ -293,6 +293,8 @@ private fun DestinationContent(
             nowEpochMillis = state.nowEpochMillis,
             onDismiss = viewModel::dismissAlertSheet,
             onSelectLeadMinutes = viewModel::selectAlertLeadMinutes,
+            onSelectArmMode = viewModel::selectAlertArmMode,
+            onChangeNotifyEndpoint = viewModel::updateAlertNotifyEndpoint,
             onPermissionResult = viewModel::onAlertNotificationPermissionResult,
             onConfirmArm = viewModel::confirmArmAlert,
             onCancelAlert = viewModel::cancelCurrentAlert,
