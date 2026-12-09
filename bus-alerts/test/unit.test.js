@@ -4,9 +4,63 @@ import test from 'node:test';
 import { generateInstallationSecret, parseBearerSecret } from '../src/crypto.js';
 import { formatHongKongHHmm, selectMatchingEta } from '../src/eta.js';
 import { extractClientIp } from '../src/ip.js';
-import { buildApnsPayload, buildFcmMessage } from '../src/payload.js';
+import { buildApnsPayload, buildFcmMessage, computeApnsExpirationEpochSeconds } from '../src/payload.js';
 import { APNS_TOKEN_CACHE_TTL_MS, ApnsProvider } from '../src/providers/apns.js';
-import { MAX_SERVICE_TYPE, MAX_STOP_SEQUENCE, normalizePositiveInt, validateAlertBody } from '../src/validation.js';
+import { MAX_SERVICE_TYPE, MAX_STOP_SEQUENCE, normalizePositiveInt, validateAlertBody, validateScheduledAlertBody } from '../src/validation.js';
+
+test('scheduled notify window accepts lead default and does not clip ETA to the arrival clock', () => {
+  const omittedLead = validateScheduledAlertBody({
+    stopId: '0123456789ABCDEF',
+    route: '1A',
+    direction: 'O',
+    serviceType: 1,
+    notifyFrom: '2026-12-09T07:00:00+08:00',
+    notifyUntil: '2026-12-09T07:30:00+08:00',
+  });
+  assert.equal(omittedLead.ok, true);
+  assert.equal(omittedLead.value.leadMinutes, 5);
+  assert.equal(omittedLead.value.notifyUntilMs - omittedLead.value.notifyFromMs, 30 * 60_000);
+
+  const exactEnd = validateScheduledAlertBody({
+    stopId: '0123456789ABCDEF',
+    route: '1A',
+    direction: 'O',
+    serviceType: 1,
+    leadMinutes: 10,
+    notifyFrom: '2026-12-09T07:00:00+08:00',
+    notifyUntil: '2026-12-09T07:00:00+08:00',
+  });
+  assert.equal(exactEnd.ok, false);
+  assert.equal(exactEnd.error, 'invalid_notify_window');
+
+  const nowMs = Date.parse('2026-12-09T07:25:00+08:00');
+  const etaMs = Date.parse('2026-12-09T07:35:00+08:00');
+  const match = selectMatchingEta({
+    alert: { route: '1A', direction: 'O', service_type: 1, stop_sequence: 4, lead_minutes: 10 },
+    nowMs,
+    responseBody: {
+      data_timestamp: new Date(nowMs - 5000).toISOString(),
+      data: [{
+        route: '1A',
+        dir: 'O',
+        service_type: 1,
+        seq: 4,
+        eta: '2026-12-09T07:35:00+08:00',
+        rmk_en: '',
+        rmk_tc: '',
+        rmk_sc: '',
+      }],
+    },
+  });
+  assert.equal(match.etaMs, etaMs);
+
+  const apnsExp = computeApnsExpirationEpochSeconds({
+    etaMs,
+    expiresAtMs: Date.parse('2026-12-09T07:30:00+08:00'),
+    nowMs,
+  });
+  assert.equal(apnsExp, Math.floor(Date.parse('2026-12-09T07:30:00+08:00') / 1000));
+});
 
 test('parseBearerSecret enforces strict canonical 43-char base64url for 32 bytes', () => {
   const validSecret = generateInstallationSecret();

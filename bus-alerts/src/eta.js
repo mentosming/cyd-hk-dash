@@ -1,6 +1,7 @@
-import { MAX_SERVICE_TYPE, MAX_STOP_SEQUENCE, normalizePositiveInt } from './validation.js';
+import { MAX_SERVICE_TYPE, MAX_STOP_SEQUENCE, normalizePositiveInt, parseOffsetIsoTimestamp } from './validation.js';
 
-const OFFSET_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+export { parseOffsetIsoTimestamp } from './validation.js';
+
 const SCHEDULED_EN_RE = /\bscheduled(\s+bus)?\b/i;
 const SCHEDULED_ZH_RE = /(?:原定班次|預定班次|预定班次)/;
 
@@ -13,15 +14,6 @@ const HK_TIME_FORMATTER = new Intl.DateTimeFormat('en-GB', {
   minute: '2-digit',
   hour12: false,
 });
-
-export function parseOffsetIsoTimestamp(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!OFFSET_ISO_RE.test(trimmed)) return null;
-  const ms = Date.parse(trimmed);
-  if (!Number.isFinite(ms)) return null;
-  return ms;
-}
 
 export function isFreshDataTimestamp(tsMs, nowMs) {
   if (typeof tsMs !== 'number' || !Number.isFinite(tsMs)) return false;

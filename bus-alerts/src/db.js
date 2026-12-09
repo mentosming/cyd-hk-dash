@@ -15,6 +15,12 @@ export function formatAlertDto(row) {
     stopSequence: row.stop_sequence,
     leadMinutes: row.lead_minutes,
     stopName: row.stop_name,
+    ...(row.notify_from != null
+      ? {
+          notifyFrom: new Date(row.notify_from).toISOString(),
+          notifyUntil: new Date(row.expires_at).toISOString(),
+        }
+      : {}),
     ...(row.matched_eta_at ? { etaAt: row.matched_eta_at } : {}),
     ...(row.failure_reason ? { failureReason: row.failure_reason } : {}),
   };
@@ -37,6 +43,15 @@ export class AlertStore {
   }
 
   #migrate() {
+    // BEGIN IMMEDIATE serializes concurrent startups. PRAGMA table_info then
+    // decides whether the additive column is still missing, so a second process
+    // does not issue a duplicate ALTER after the first commits.
+    this.#inTransaction(() => {
+      this.#migrateSchema();
+    });
+  }
+
+  #migrateSchema() {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS installations (
         id TEXT PRIMARY KEY,
@@ -60,6 +75,7 @@ export class AlertStore {
         stop_sequence INTEGER NOT NULL,
         stop_name TEXT NOT NULL,
         lead_minutes INTEGER NOT NULL CHECK(lead_minutes IN (3, 5, 10)),
+        notify_from INTEGER,
         state TEXT NOT NULL CHECK(state IN ('armed', 'sending', 'sent', 'cancelled', 'expired', 'failed')),
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
@@ -87,6 +103,11 @@ export class AlertStore {
       CREATE INDEX IF NOT EXISTS idx_installations_updated
         ON installations(updated_at);
     `);
+
+    const alertCols = this.db.prepare('PRAGMA table_info(alerts)').all();
+    if (alertCols.length > 0 && !alertCols.some((col) => col.name === 'notify_from')) {
+      this.db.exec('ALTER TABLE alerts ADD COLUMN notify_from INTEGER');
+    }
   }
 
   #inTransaction(fn) {
@@ -191,6 +212,11 @@ export class AlertStore {
       && existing.service_type === reqTuple.serviceType
       && (existing.requested_stop_sequence ?? null) === (reqTuple.requestedStopSequence ?? null)
       && existing.lead_minutes === reqTuple.leadMinutes
+      && (existing.notify_from ?? null) === (reqTuple.notifyFromMs ?? null)
+      && (
+        (reqTuple.notifyFromMs ?? null) === null
+        || existing.expires_at === reqTuple.notifyUntilMs
+      )
     );
   }
 
@@ -242,6 +268,7 @@ export class AlertStore {
     stopSequence,
     stopName,
     leadMinutes,
+    notifyFromMs = null,
     nowMs,
     expiresAtMs,
     maxActivePerInstall,
@@ -261,11 +288,17 @@ export class AlertStore {
           serviceType,
           requestedStopSequence,
           leadMinutes,
+          notifyFromMs,
+          notifyUntilMs: expiresAtMs,
         });
         if (sameBody) {
           return { status: 'replay', alert: existing };
         }
         return { status: 'conflict', alert: existing };
+      }
+
+      if (notifyFromMs != null && expiresAtMs <= nowMs) {
+        return { status: 'window_closed' };
       }
 
       this.expireArmedAlerts(nowMs);
@@ -291,9 +324,9 @@ export class AlertStore {
       this.db.prepare(`
         INSERT INTO alerts (
           id, installation_id, stop_id, route, direction, service_type,
-          requested_stop_sequence, stop_sequence, stop_name, lead_minutes,
+          requested_stop_sequence, stop_sequence, stop_name, lead_minutes, notify_from,
           state, created_at, expires_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'armed', ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'armed', ?, ?, ?)
       `).run(
         alertId,
         installId,
@@ -305,6 +338,7 @@ export class AlertStore {
         stopSequence,
         stopName,
         leadMinutes,
+        notifyFromMs,
         nowMs,
         expiresAtMs,
         nowMs,
@@ -434,9 +468,10 @@ export class AlertStore {
       JOIN installations i ON i.id = a.installation_id
       WHERE a.state = 'armed'
         AND a.expires_at > ?
+        AND (a.notify_from IS NULL OR a.notify_from <= ?)
         AND (a.next_retry_at IS NULL OR a.next_retry_at <= ?)
       ORDER BY COALESCE(a.last_polled_at, 0) ASC, a.created_at ASC
-    `).all(nowMs, nowMs);
+    `).all(nowMs, nowMs, nowMs);
   }
 
   markStopPolled(stopId, nowMs = Date.now()) {
@@ -465,8 +500,9 @@ export class AlertStore {
           AND id = ?
           AND state = 'armed'
           AND expires_at > ?
+          AND (notify_from IS NULL OR notify_from <= ?)
           AND (next_retry_at IS NULL OR next_retry_at <= ?)
-      `).run(deliveryEventId, matchedEtaIso, nowMs, installId, alertId, nowMs, nowMs);
+      `).run(deliveryEventId, matchedEtaIso, nowMs, installId, alertId, nowMs, nowMs, nowMs);
 
       if (Number(res.changes) !== 1) {
         return null;
@@ -501,7 +537,9 @@ export class AlertStore {
           failure_reason = ?,
           updated_at = ?
       WHERE installation_id = ? AND id = ? AND state = 'sending'
-    `).run(nextRetryAtMs, reason, nowMs, installId, alertId);
+        AND ? < expires_at
+        AND (notify_from IS NULL OR ? >= notify_from)
+    `).run(nextRetryAtMs, reason, nowMs, installId, alertId, nextRetryAtMs, nextRetryAtMs);
     return Number(res.changes) === 1;
   }
 

@@ -4,10 +4,12 @@ import { AlertStore, formatAlertDto } from './db.js';
 import { extractClientIp } from './ip.js';
 import { KmbUpstreamError } from './kmb.js';
 import { FixedWindowRateLimiter } from './rate-limit.js';
-import { validateAlertBody, validateInstallationBody } from './validation.js';
+import { validateAlertBody, validateInstallationBody, validateScheduledAlertBody } from './validation.js';
 
 const INSTALL_PATH_RE = /^\/v1\/installations\/([^/]+)$/;
 const ALERT_PATH_RE = /^\/v1\/installations\/([^/]+)\/alerts\/([^/]+)$/;
+const SCHEDULED_ALERT_PATH_RE = /^\/v1\/installations\/([^/]+)\/scheduled-alerts\/([^/]+)$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
@@ -137,6 +139,16 @@ export function createHttpServer({
         return;
       }
       await handlePutInstallation(req, res, installMatch[1]);
+      return;
+    }
+
+    const scheduledMatch = SCHEDULED_ALERT_PATH_RE.exec(pathname);
+    if (scheduledMatch) {
+      if (method !== 'PUT') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { allow: 'PUT' });
+        return;
+      }
+      await handlePutAlert(req, res, scheduledMatch[1], scheduledMatch[2], { scheduled: true });
       return;
     }
 
@@ -272,7 +284,7 @@ export function createHttpServer({
     });
   }
 
-  async function handlePutAlert(req, res, rawInstallId, rawAlertId) {
+  async function handlePutAlert(req, res, rawInstallId, rawAlertId, { scheduled = false } = {}) {
     const auth = authenticateInstallation(req, rawInstallId);
     if (!auth.ok) {
       sendJson(res, auth.statusCode, { error: auth.error });
@@ -299,7 +311,7 @@ export function createHttpServer({
       return;
     }
 
-    const validated = validateAlertBody(body);
+    const validated = scheduled ? validateScheduledAlertBody(body) : validateAlertBody(body);
     if (!validated.ok) {
       sendJson(res, 400, { error: validated.error, message: validated.message });
       return;
@@ -324,9 +336,13 @@ export function createHttpServer({
       serviceType: validated.value.serviceType,
       requestedStopSequence: validated.value.stopSequence,
       leadMinutes: validated.value.leadMinutes,
+      notifyFromMs: scheduled ? validated.value.notifyFromMs : null,
+      notifyUntilMs: scheduled ? validated.value.notifyUntilMs : null,
     };
 
     // Fast path for idempotent replay or conflict before calling KMB upstream.
+    // Window-end freshness is checked only after this replay so an expired
+    // exact window still returns the stored status.
     const existing = store.getAlert(auth.installId, alertId);
     if (existing) {
       if (AlertStore.matchesRequestTuple(existing, reqTuple)) {
@@ -334,6 +350,23 @@ export function createHttpServer({
       } else {
         sendJson(res, 409, { error: 'alert_id_conflict', state: existing.state });
       }
+      return;
+    }
+
+    if (scheduled && reqTuple.notifyUntilMs <= nowMs) {
+      sendJson(res, 422, {
+        error: 'notify_window_closed',
+        message: 'notifyUntil must be in the future. The window end is exclusive.',
+      });
+      return;
+    }
+
+    if (scheduled && (reqTuple.notifyUntilMs - reqTuple.notifyFromMs > DAY_MS
+      || reqTuple.notifyUntilMs - nowMs > 7 * DAY_MS)) {
+      sendJson(res, 422, {
+        error: 'notify_window_too_far',
+        message: '提醒時段最多 24 小時，結束時間須在未來 7 日內。',
+      });
       return;
     }
 
@@ -389,6 +422,14 @@ export function createHttpServer({
     }
 
     const createNowMs = now();
+    if (scheduled && reqTuple.notifyUntilMs <= createNowMs) {
+      sendJson(res, 422, {
+        error: 'notify_window_closed',
+        message: 'notifyUntil must be in the future. The window end is exclusive.',
+      });
+      return;
+    }
+
     const created = store.createAlertTransactional({
       installId: auth.installId,
       alertId,
@@ -400,8 +441,9 @@ export function createHttpServer({
       stopSequence: kmbResult.stopSequence,
       stopName: kmbResult.stopName,
       leadMinutes: reqTuple.leadMinutes,
+      notifyFromMs: reqTuple.notifyFromMs,
       nowMs: createNowMs,
-      expiresAtMs: createNowMs + config.alertTtlMs,
+      expiresAtMs: scheduled ? reqTuple.notifyUntilMs : createNowMs + config.alertTtlMs,
       maxActivePerInstall: config.maxActiveAlertsPerInstall,
       maxGlobalActive: config.maxGlobalActiveAlerts,
       maxDistinctArmedStops: config.maxDistinctArmedStops,
@@ -421,6 +463,13 @@ export function createHttpServer({
     }
     if (created.status === 'max_active_alerts') {
       sendJson(res, 429, { error: 'max_active_alerts' });
+      return;
+    }
+    if (created.status === 'window_closed') {
+      sendJson(res, 422, {
+        error: 'notify_window_closed',
+        message: 'notifyUntil must be in the future. The window end is exclusive.',
+      });
       return;
     }
     sendJson(res, 503, { error: 'capacity_exceeded' });
