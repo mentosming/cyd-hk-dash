@@ -58,7 +58,11 @@ export function selectMatchingEta({ alert, responseBody, nowMs }) {
     return null;
   }
 
-  const topDataTsMs = parseOffsetIsoTimestamp(responseBody.data_timestamp);
+  const topDataTsMs = parseOffsetIsoTimestamp(
+    responseBody.data_timestamp !== undefined && responseBody.data_timestamp !== null
+      ? responseBody.data_timestamp
+      : responseBody.generated_timestamp,
+  );
   const windowEndMs = nowMs + alert.lead_minutes * 60_000;
 
   let best = null;

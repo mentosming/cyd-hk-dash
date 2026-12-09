@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
@@ -259,4 +260,284 @@ test('process restart persistence: recovers legacy sending -> failed delivery_un
   const persistedArmed = app2.store.getAlert(armed.installId, armed.alertId);
   assert.equal(persistedArmed.state, 'armed');
   assert.equal(persistedArmed.stop_name, '尖沙咀碼頭');
+});
+
+test('token rotation race: token_invalid for old claimed token does not disable newly rotated token', async (t) => {
+  let nowMs = Date.parse('2026-12-09T01:00:00.000Z');
+  const kmb = makeFakeKmb({
+    stopEtaFn: () => makeFreshEtaResponse(nowMs, 2 * 60_000),
+  });
+
+  const oldToken = 'a'.repeat(64);
+  const newToken = 'b'.repeat(64);
+  let appRef = null;
+  let targetInstallId = null;
+
+  const providers = {
+    ios: {
+      async send({ token }) {
+        assert.equal(token, oldToken);
+        // Simulate client rotating push token while delivery with oldToken is in flight
+        appRef.store.upsertInstallation({
+          installId: targetInstallId,
+          secretDigest: '0'.repeat(64),
+          platform: 'ios',
+          token: newToken,
+          nowMs: nowMs + 500,
+          maxInstallations: 1000,
+        });
+        nowMs += 1000;
+        return { status: 'token_invalid', reason: 'BadDeviceToken' };
+      },
+    },
+    android: { async send() { return { status: 'sent' }; } },
+  };
+
+  const config = loadConfig({ DB_PATH: ':memory:', PORT: '0' });
+  const app = createApp({ config, kmbClient: kmb, providers, now: () => nowMs, autoStartPoller: false });
+  appRef = app;
+  t.after(() => app.close());
+
+  targetInstallId = generateUuidV4();
+  const alertId = generateUuidV4();
+  app.store.upsertInstallation({
+    installId: targetInstallId,
+    secretDigest: '0'.repeat(64),
+    platform: 'ios',
+    token: oldToken,
+    nowMs,
+    maxInstallations: 1000,
+  });
+  app.store.createAlertTransactional({
+    installId: targetInstallId,
+    alertId,
+    stopId: '0123456789ABCDEF',
+    route: '1A',
+    direction: 'O',
+    serviceType: 1,
+    requestedStopSequence: 4,
+    stopSequence: 4,
+    stopName: '尖沙咀碼頭',
+    leadMinutes: 5,
+    nowMs,
+    expiresAtMs: nowMs + 60 * 60 * 1000,
+    maxActivePerInstall: 5,
+    maxGlobalActive: 1000,
+  });
+
+  await app.poller.runTick();
+
+  const alertRow = app.store.getAlert(targetInstallId, alertId);
+  assert.equal(alertRow.state, 'failed');
+  assert.equal(alertRow.failure_reason, 'token_invalid');
+
+  const installRow = app.store.getInstallation(targetInstallId);
+  assert.equal(installRow.token, newToken);
+  assert.equal(installRow.token_disabled, 0, 'New rotated token must remain enabled');
+  assert.equal(installRow.token_disabled_reason, null);
+});
+
+test('bounded retention: prunes >7d terminal alerts and >90d abandoned installations in bounded batches on existing DB without removing armed/sending', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bus-alerts-retention-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const dbPath = path.join(tmpDir, 'legacy.sqlite');
+
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const nowMs = Date.parse('2026-12-09T01:00:00.000Z');
+
+  // Create a pre-existing legacy DB without the new retention indexes
+  const legacyDb = new DatabaseSync(dbPath);
+  legacyDb.exec(`
+    CREATE TABLE installations (
+      id TEXT PRIMARY KEY,
+      secret_digest TEXT NOT NULL,
+      platform TEXT NOT NULL CHECK(platform IN ('ios', 'android')),
+      token TEXT NOT NULL,
+      token_disabled INTEGER NOT NULL DEFAULT 0,
+      token_disabled_reason TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE alerts (
+      id TEXT NOT NULL,
+      installation_id TEXT NOT NULL REFERENCES installations(id),
+      stop_id TEXT NOT NULL,
+      route TEXT NOT NULL,
+      direction TEXT NOT NULL CHECK(direction IN ('O', 'I')),
+      service_type INTEGER NOT NULL,
+      requested_stop_sequence INTEGER,
+      stop_sequence INTEGER NOT NULL,
+      stop_name TEXT NOT NULL,
+      lead_minutes INTEGER NOT NULL CHECK(lead_minutes IN (3, 5, 10)),
+      state TEXT NOT NULL CHECK(state IN ('armed', 'sending', 'sent', 'cancelled', 'expired', 'failed')),
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      last_polled_at INTEGER,
+      next_retry_at INTEGER,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      delivery_event_id TEXT,
+      matched_eta_at TEXT,
+      sent_at INTEGER,
+      cancelled_at INTEGER,
+      failure_reason TEXT,
+      PRIMARY KEY (installation_id, id)
+    );
+  `);
+
+  const activeInstallId = generateUuidV4();
+  const abandonedOld1 = generateUuidV4();
+  const abandonedOld2 = generateUuidV4();
+  const abandonedOld3 = generateUuidV4();
+  const recentUnusedInstall = generateUuidV4();
+  const staleWithArmedInstall = generateUuidV4();
+
+  const insertInstall = legacyDb.prepare(`
+    INSERT INTO installations (id, secret_digest, platform, token, token_disabled, created_at, updated_at)
+    VALUES (?, ?, 'ios', ?, 0, ?, ?)
+  `);
+  insertInstall.run(activeInstallId, '0'.repeat(64), 'a'.repeat(64), nowMs - 10 * DAY_MS, nowMs - 1 * DAY_MS);
+  insertInstall.run(abandonedOld1, '0'.repeat(64), 'b'.repeat(64), nowMs - 100 * DAY_MS, nowMs - 95 * DAY_MS);
+  insertInstall.run(abandonedOld2, '0'.repeat(64), 'c'.repeat(64), nowMs - 100 * DAY_MS, nowMs - 94 * DAY_MS);
+  insertInstall.run(abandonedOld3, '0'.repeat(64), 'd'.repeat(64), nowMs - 100 * DAY_MS, nowMs - 93 * DAY_MS);
+  insertInstall.run(recentUnusedInstall, '0'.repeat(64), 'e'.repeat(64), nowMs - 30 * DAY_MS, nowMs - 30 * DAY_MS);
+  insertInstall.run(staleWithArmedInstall, '0'.repeat(64), 'f'.repeat(64), nowMs - 100 * DAY_MS, nowMs - 95 * DAY_MS);
+
+  const insertAlert = legacyDb.prepare(`
+    INSERT INTO alerts (
+      id, installation_id, stop_id, route, direction, service_type,
+      requested_stop_sequence, stop_sequence, stop_name, lead_minutes,
+      state, created_at, expires_at, updated_at
+    ) VALUES (?, ?, '0123456789ABCDEF', '1A', 'O', 1, 4, 4, '尖沙咀碼頭', 5, ?, ?, ?, ?)
+  `);
+
+  const oldSentId = generateUuidV4();
+  const oldCancelledId = generateUuidV4();
+  const oldFailedId = generateUuidV4();
+  const recentSentId = generateUuidV4();
+  const oldArmedId = generateUuidV4();
+
+  insertAlert.run(oldSentId, activeInstallId, 'sent', nowMs - 10 * DAY_MS, nowMs - 9 * DAY_MS, nowMs - 10 * DAY_MS);
+  insertAlert.run(oldCancelledId, activeInstallId, 'cancelled', nowMs - 9 * DAY_MS, nowMs - 8 * DAY_MS, nowMs - 9 * DAY_MS);
+  insertAlert.run(oldFailedId, activeInstallId, 'failed', nowMs - 8 * DAY_MS, nowMs - 7 * DAY_MS, nowMs - 8 * DAY_MS);
+  insertAlert.run(recentSentId, activeInstallId, 'sent', nowMs - 6 * DAY_MS, nowMs - 5 * DAY_MS, nowMs - 6 * DAY_MS);
+  insertAlert.run(oldArmedId, staleWithArmedInstall, 'armed', nowMs - 10 * DAY_MS, nowMs + DAY_MS, nowMs - 10 * DAY_MS);
+  legacyDb.close();
+
+  const kmb = makeFakeKmb({
+    stopEtaFn: () => ({ type: 'StopETA', data_timestamp: new Date(nowMs - 5000).toISOString(), data: [] }),
+  });
+  const config = loadConfig({
+    DB_PATH: dbPath,
+    PORT: '0',
+    RETENTION_PRUNE_BATCH_SIZE: '2',
+  });
+  const app = createApp({
+    config,
+    kmbClient: kmb,
+    providers: {
+      ios: { async send() { return { status: 'sent' }; } },
+      android: { async send() { return { status: 'sent' }; } },
+    },
+    now: () => nowMs,
+    autoStartPoller: false,
+  });
+  t.after(() => app.close());
+
+  // Verify non-destructive index creation on existing DB
+  const indexes = app.store.db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_alerts_state_updated', 'idx_installations_updated')",
+  ).all().map((r) => r.name);
+  assert.deepEqual(new Set(indexes), new Set(['idx_alerts_state_updated', 'idx_installations_updated']));
+
+  // Add an old 'sending' alert directly to verify retention never deletes sending rows
+  const oldSendingId = generateUuidV4();
+  app.store.db.prepare(`
+    INSERT INTO alerts (
+      id, installation_id, stop_id, route, direction, service_type,
+      requested_stop_sequence, stop_sequence, stop_name, lead_minutes,
+      state, created_at, expires_at, updated_at
+    ) VALUES (?, ?, '0123456789ABCDEF', '1A', 'O', 1, 4, 4, '尖沙咀碼頭', 5, 'sending', ?, ?, ?)
+  `).run(oldSendingId, activeInstallId, nowMs - 10 * DAY_MS, nowMs + DAY_MS, nowMs - 10 * DAY_MS);
+
+  // Tick 1: bounded batch size = 2 prunes at most 2 old terminal alerts and 2 abandoned installations
+  const tick1 = await app.poller.runTick();
+  assert.equal(tick1.prunedAlerts, 2);
+  assert.equal(tick1.prunedInstallations, 2);
+
+  assert.equal(app.store.getAlert(activeInstallId, oldSentId), null);
+  assert.equal(app.store.getAlert(activeInstallId, oldCancelledId), null);
+  assert.ok(app.store.getAlert(activeInstallId, oldFailedId), '3rd old terminal alert waits for next bounded batch');
+  assert.ok(app.store.getAlert(activeInstallId, recentSentId), 'Recent (<7d) terminal alert preserved');
+  assert.equal(app.store.getAlert(staleWithArmedInstall, oldArmedId)?.state, 'armed');
+  assert.equal(app.store.getAlert(activeInstallId, oldSendingId)?.state, 'sending');
+  assert.ok(app.store.getInstallation(staleWithArmedInstall), 'Installation with armed alert preserved');
+  assert.ok(app.store.getInstallation(recentUnusedInstall), 'Recent (<90d) installation preserved');
+
+  // Tick 2: finishes remaining 1 old terminal alert and 1 abandoned installation
+  const tick2 = await app.poller.runTick();
+  assert.equal(tick2.prunedAlerts, 1);
+  assert.equal(tick2.prunedInstallations, 1);
+  assert.equal(app.store.getAlert(activeInstallId, oldFailedId), null);
+  assert.equal(app.store.getInstallation(abandonedOld3), null);
+  assert.equal(app.store.getAlert(staleWithArmedInstall, oldArmedId)?.state, 'armed');
+  assert.equal(app.store.getAlert(activeInstallId, oldSendingId)?.state, 'sending');
+});
+
+test('failing stop is marked polled in finally (no starvation) and ETA eligibility is rechecked immediately before send', async (t) => {
+  let nowMs = Date.parse('2026-12-09T01:00:00.000Z');
+  const stopBad = 'AAAAAAAAAAAAAAAA';
+  const stopGood = 'BBBBBBBBBBBBBBBB';
+
+  const kmb = makeFakeKmb({
+    stopEtaFn: (stopId) => {
+      if (stopId === stopBad) {
+        throw new Error('upstream_timeout');
+      }
+      return makeFreshEtaResponse(nowMs, 30_000);
+    },
+  });
+
+  const deliveredIds = [];
+  const providers = {
+    ios: {
+      async send({ alert }) {
+        deliveredIds.push(alert.id);
+        // Advance clock past ETA while delivering the first alert at stopGood
+        nowMs += 45_000;
+        return { status: 'sent' };
+      },
+    },
+    android: { async send() { return { status: 'sent' }; } },
+  };
+
+  const config = loadConfig({
+    DB_PATH: ':memory:',
+    PORT: '0',
+    MAX_STOPS_PER_TICK: '1',
+    MAX_UPSTREAM_CONCURRENCY: '1',
+  });
+  const app = createApp({ config, kmbClient: kmb, providers, now: () => nowMs, autoStartPoller: false });
+  t.after(() => app.close());
+
+  const badAlert = seedInstallAndAlert(app, { nowMs, stopId: stopBad });
+  const goodAlert1 = seedInstallAndAlert(app, { nowMs: nowMs + 1, stopId: stopGood });
+  const goodAlert2 = seedInstallAndAlert(app, { nowMs: nowMs + 2, stopId: stopGood });
+
+  // Tick 1: picks stopBad (created earliest), fails, and marks stopBad polled in finally
+  const t1 = await app.poller.runTick();
+  assert.equal(t1.stopsPolled, 0);
+  assert.deepEqual(kmb.etaCalls, [stopBad]);
+  assert.ok(app.store.getAlert(badAlert.installId, badAlert.alertId).last_polled_at > 0);
+
+  // Tick 2: stopBad is NOT starving stopGood; stopGood is polled.
+  // goodAlert1 is delivered (advancing clock by 45s past the 30s ETA), so goodAlert2 must NOT be sent late.
+  nowMs += 1000;
+  const t2 = await app.poller.runTick();
+  assert.equal(t2.stopsPolled, 1);
+  assert.equal(t2.sent, 1);
+  assert.deepEqual(kmb.etaCalls, [stopBad, stopGood]);
+  assert.deepEqual(deliveredIds, [goodAlert1.alertId]);
+  assert.equal(app.store.getAlert(goodAlert1.installId, goodAlert1.alertId).state, 'sent');
+  assert.equal(app.store.getAlert(goodAlert2.installId, goodAlert2.alertId).state, 'armed');
 });

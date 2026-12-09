@@ -3,32 +3,46 @@ import http2 from 'node:http2';
 import { buildApnsPayload, computeApnsExpirationEpochSeconds } from '../payload.js';
 
 export const APNS_TOKEN_CACHE_TTL_MS = 45 * 60 * 1000;
+const DEFINITIVE_AUTH_REASONS = new Set(['ExpiredProviderToken', 'InvalidProviderToken']);
+const MAX_AUTH_ATTEMPTS = 2;
 
 function base64UrlJson(obj) {
   return Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
 }
 
-function parseRetryAfterMs(headerVal) {
+function parseRetryAfterMs(headerVal, nowMs = Date.now()) {
   if (!headerVal) return null;
   const sec = Number(headerVal);
   if (Number.isFinite(sec) && sec > 0) return Math.round(sec * 1000);
   const dateMs = Date.parse(headerVal);
   if (Number.isFinite(dateMs)) {
-    const delta = dateMs - Date.now();
+    const delta = dateMs - nowMs;
     return delta > 0 ? delta : null;
   }
   return null;
 }
 
 /**
- * APNs HTTP/2 provider with ES256 raw IEEE-P1363 JWT cached for 45 minutes.
+ * APNs HTTP/2 provider with ES256 raw IEEE-P1363 JWT cached for 45 minutes
+ * and persistent HTTP/2 session reuse across pushes.
  * Environment, endpoint, bundle ID, and signing credentials come exclusively from server config.
  */
 export class ApnsProvider {
-  constructor(apnsConfig, { appUrlScheme = 'hkcardash', http2Connect = http2.connect } = {}) {
+  #activeSession = null;
+  #sessions = new Set();
+
+  constructor(
+    apnsConfig,
+    {
+      appUrlScheme = 'hkcardash',
+      http2Connect = http2.connect,
+      now = () => Date.now(),
+    } = {},
+  ) {
     this.config = Object.freeze({ ...apnsConfig });
     this.appUrlScheme = appUrlScheme;
     this.http2Connect = http2Connect;
+    this.now = now;
     this.privateKeyObj = this.config.privateKey
       ? crypto.createPrivateKey(this.config.privateKey)
       : null;
@@ -40,7 +54,14 @@ export class ApnsProvider {
     return Boolean(this.config.teamId && this.config.keyId && this.config.bundleId && this.privateKeyObj);
   }
 
-  getAuthJwt(nowMs = Date.now()) {
+  clearCachedJwt(expectedJwt = null) {
+    if (expectedJwt === null || this.cachedJwt === expectedJwt) {
+      this.cachedJwt = null;
+      this.cachedJwtIssuedAtMs = 0;
+    }
+  }
+
+  getAuthJwt(nowMs = this.now()) {
     if (!this.isConfigured()) {
       throw new Error('APNs provider is not configured');
     }
@@ -66,91 +87,284 @@ export class ApnsProvider {
     return this.cachedJwt;
   }
 
-  async send({ alert, token, etaMs, nowMs = Date.now() }) {
+  async close() {
+    const sessions = [...this.#sessions];
+    this.#activeSession = null;
+    this.#sessions.clear();
+
+    await Promise.all(sessions.map((state) => new Promise((resolve) => {
+      const { session } = state;
+      state.draining = true;
+      if (!session || session.destroyed) {
+        resolve();
+        return;
+      }
+
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(forceTimer);
+        resolve();
+      };
+
+      const forceTimer = setTimeout(() => {
+        try {
+          session.destroy?.();
+        } catch {
+          // ignore
+        }
+        finish();
+      }, Math.min(this.config.timeoutMs || 5000, 1000));
+      forceTimer.unref?.();
+
+      session.once?.('close', finish);
+      try {
+        if (typeof session.close === 'function') {
+          session.close(finish);
+        } else if (typeof session.destroy === 'function') {
+          session.destroy();
+          finish();
+        } else {
+          finish();
+        }
+      } catch {
+        finish();
+      }
+    })));
+  }
+
+  async send({ alert, token, etaMs, nowMs }) {
     if (!this.isConfigured()) {
       return { status: 'permanent_error', reason: 'apns_not_configured' };
     }
 
-    const jwt = this.getAuthJwt(nowMs);
+    const clockStartMs = this.now();
+    const currentNowMs = () => (
+      nowMs === undefined
+        ? this.now()
+        : nowMs + Math.max(0, this.now() - clockStartMs)
+    );
+
     const payload = buildApnsPayload({
       alert,
       etaMs,
       appUrlScheme: this.appUrlScheme,
     });
     const bodyBuf = Buffer.from(JSON.stringify(payload), 'utf8');
-    const expirationSec = computeApnsExpirationEpochSeconds({
-      etaMs,
-      expiresAtMs: alert.expires_at,
-      nowMs,
+    const pushId = alert.delivery_event_id;
+
+    for (let attempt = 0; attempt < MAX_AUTH_ATTEMPTS; attempt += 1) {
+      const attemptNowMs = currentNowMs();
+      const jwt = this.getAuthJwt(attemptNowMs);
+      const expirationSec = computeApnsExpirationEpochSeconds({
+        etaMs,
+        expiresAtMs: alert.expires_at,
+        nowMs: attemptNowMs,
+      });
+
+      const headers = {
+        ':method': 'POST',
+        ':path': `/3/device/${encodeURIComponent(token)}`,
+        authorization: `bearer ${jwt}`,
+        'apns-push-type': 'alert',
+        'apns-priority': '10',
+        'apns-topic': this.config.bundleId,
+        'apns-id': pushId,
+        'apns-expiration': String(expirationSec),
+        'content-type': 'application/json',
+        'content-length': String(bodyBuf.length),
+      };
+
+      const result = await this.#sendHttp2(headers, bodyBuf);
+      if (result.status !== 'provider_token_rejected') {
+        return result;
+      }
+
+      // Definitive APNs provider JWT rejection: push was not delivered.
+      this.clearCachedJwt(jwt);
+
+      const hasRemainingRetry = attempt + 1 < MAX_AUTH_ATTEMPTS;
+      const retryNowMs = currentNowMs();
+      const withinDeliveryWindow = retryNowMs < etaMs && retryNowMs < alert.expires_at;
+
+      if (!hasRemainingRetry || !withinDeliveryWindow) {
+        return { status: 'permanent_error', reason: result.reason };
+      }
+    }
+
+    return { status: 'permanent_error', reason: 'provider_token_rejected' };
+  }
+
+  #isSessionUsable(state) {
+    if (!state || state.draining) return false;
+    const { session } = state;
+    if (!session) return false;
+    if (session.closed || session.destroyed) return false;
+    return true;
+  }
+
+  #failActiveRequests(state, result) {
+    const callbacks = [...state.activeRequests];
+    state.activeRequests.clear();
+    for (const cb of callbacks) {
+      cb(result);
+    }
+  }
+
+  #closeSessionQuietly(state) {
+    const { session } = state;
+    this.#sessions.delete(state);
+    if (!session || session.destroyed || session.closed) return;
+    try {
+      session.close?.();
+    } catch {
+      try {
+        session.destroy?.();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  #getOrCreateSession() {
+    if (this.#isSessionUsable(this.#activeSession)) {
+      return this.#activeSession;
+    }
+
+    let session;
+    try {
+      session = this.http2Connect(this.config.endpoint);
+    } catch {
+      return null;
+    }
+    if (!session) return null;
+
+    const state = {
+      session,
+      draining: false,
+      activeRequests: new Set(),
+    };
+    this.#activeSession = state;
+    this.#sessions.add(state);
+
+    session.on('goaway', () => {
+      state.draining = true;
+      if (this.#activeSession === state) {
+        this.#activeSession = null;
+      }
+      if (state.activeRequests.size === 0) {
+        this.#closeSessionQuietly(state);
+      }
     });
 
-    const headers = {
-      ':method': 'POST',
-      ':path': `/3/device/${encodeURIComponent(token)}`,
-      authorization: `bearer ${jwt}`,
-      'apns-push-type': 'alert',
-      'apns-priority': '10',
-      'apns-topic': this.config.bundleId,
-      'apns-id': alert.delivery_event_id,
-      'apns-expiration': String(expirationSec),
-      'content-type': 'application/json',
-      'content-length': String(bodyBuf.length),
-    };
+    session.on('error', () => {
+      state.draining = true;
+      if (this.#activeSession === state) {
+        this.#activeSession = null;
+      }
+      this.#sessions.delete(state);
+      this.#failActiveRequests(state, { status: 'ambiguous', reason: 'apns_transport_error' });
+    });
 
-    return this.#sendHttp2(headers, bodyBuf);
+    session.on('close', () => {
+      state.draining = true;
+      if (this.#activeSession === state) {
+        this.#activeSession = null;
+      }
+      this.#sessions.delete(state);
+      this.#failActiveRequests(state, { status: 'ambiguous', reason: 'apns_transport_error' });
+    });
+
+    return state;
   }
 
   #sendHttp2(headers, bodyBuf) {
     return new Promise((resolve) => {
+      const state = this.#getOrCreateSession();
+      if (!state) {
+        resolve({ status: 'ambiguous', reason: 'apns_connect_error' });
+        return;
+      }
+
       let settled = false;
-      let client = null;
+      let req = null;
+      let timer = null;
 
       const finish = (result) => {
         if (settled) return;
         settled = true;
-        if (client && !client.destroyed) {
-          try {
-            client.close();
-          } catch {
-            // ignore
-          }
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        state.activeRequests.delete(onSessionFailure);
+        if (state.draining && state.activeRequests.size === 0) {
+          this.#closeSessionQuietly(state);
         }
         resolve(result);
       };
 
+      const onSessionFailure = (result) => {
+        finish(result);
+      };
+
+      state.activeRequests.add(onSessionFailure);
+
       try {
-        client = this.http2Connect(this.config.endpoint);
+        req = state.session.request(headers);
       } catch {
-        finish({ status: 'ambiguous', reason: 'apns_connect_error' });
+        state.draining = true;
+        if (this.#activeSession === state) {
+          this.#activeSession = null;
+        }
+        finish({ status: 'ambiguous', reason: 'apns_transport_error' });
         return;
       }
 
-      const timer = setTimeout(() => {
-        if (client && !client.destroyed) client.destroy();
+      const cancelTimedOutStream = () => {
+        if (settled) return;
         finish({ status: 'ambiguous', reason: 'apns_timeout' });
-      }, this.config.timeoutMs);
+        try {
+          if (req && !req.destroyed && !req.closed) {
+            if (typeof req.close === 'function') {
+              req.close(http2.constants.NGHTTP2_CANCEL);
+            } else if (typeof req.destroy === 'function') {
+              req.destroy();
+            }
+          }
+        } catch {
+          try {
+            req?.destroy?.();
+          } catch {
+            // ignore
+          }
+        }
+      };
 
-      client.on('error', () => {
-        clearTimeout(timer);
-        finish({ status: 'ambiguous', reason: 'apns_transport_error' });
-      });
+      timer = setTimeout(cancelTimedOutStream, this.config.timeoutMs);
 
-      const req = client.request(headers);
       let statusCode = 0;
       let retryAfterHeader = null;
       const chunks = [];
+      let totalBytes = 0;
 
       req.on('response', (resHeaders) => {
+        if (settled) return;
         statusCode = Number(resHeaders[':status'] || 0);
         retryAfterHeader = resHeaders['retry-after'] || null;
       });
 
       req.on('data', (chunk) => {
-        if (chunks.length < 32) chunks.push(chunk);
+        if (settled) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (totalBytes + buf.length <= 64 * 1024 && chunks.length < 32) {
+          chunks.push(buf);
+          totalBytes += buf.length;
+        }
       });
 
       req.on('end', () => {
-        clearTimeout(timer);
         if (statusCode === 200) {
           finish({ status: 'sent' });
           return;
@@ -178,10 +392,15 @@ export class ApnsProvider {
           return;
         }
 
+        if (statusCode === 403 && DEFINITIVE_AUTH_REASONS.has(apnsReason)) {
+          finish({ status: 'provider_token_rejected', reason: apnsReason });
+          return;
+        }
+
         if (statusCode === 429 || statusCode === 500 || statusCode === 503) {
           finish({
             status: 'retryable',
-            retryAfterMs: parseRetryAfterMs(retryAfterHeader),
+            retryAfterMs: parseRetryAfterMs(retryAfterHeader, this.now()),
             reason: apnsReason,
           });
           return;
@@ -190,12 +409,25 @@ export class ApnsProvider {
         finish({ status: 'permanent_error', reason: apnsReason });
       });
 
+      req.on('timeout', cancelTimedOutStream);
+
       req.on('error', () => {
-        clearTimeout(timer);
         finish({ status: 'ambiguous', reason: 'apns_stream_error' });
       });
 
-      req.end(bodyBuf);
+      req.on('aborted', () => {
+        finish({ status: 'ambiguous', reason: 'apns_stream_aborted' });
+      });
+
+      req.on('close', () => {
+        finish({ status: 'ambiguous', reason: 'apns_stream_closed' });
+      });
+
+      try {
+        req.end(bodyBuf);
+      } catch {
+        finish({ status: 'ambiguous', reason: 'apns_stream_error' });
+      }
     });
   }
 }

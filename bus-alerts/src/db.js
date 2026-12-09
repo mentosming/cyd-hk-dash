@@ -80,6 +80,12 @@ export class AlertStore {
 
       CREATE INDEX IF NOT EXISTS idx_alerts_active_stop
         ON alerts(state, stop_id, next_retry_at);
+
+      CREATE INDEX IF NOT EXISTS idx_alerts_state_updated
+        ON alerts(state, updated_at);
+
+      CREATE INDEX IF NOT EXISTS idx_installations_updated
+        ON installations(updated_at);
     `);
   }
 
@@ -160,14 +166,15 @@ export class AlertStore {
     });
   }
 
-  disableInstallationToken(installId, reason, nowMs = Date.now()) {
-    this.db.prepare(`
+  disableInstallationToken(installId, expectedToken, reason, nowMs = Date.now()) {
+    const res = this.db.prepare(`
       UPDATE installations
       SET token_disabled = 1,
           token_disabled_reason = ?,
           updated_at = ?
-      WHERE id = ?
-    `).run(reason, nowMs, installId);
+      WHERE id = ? AND token = ?
+    `).run(reason, nowMs, installId, expectedToken);
+    return Number(res.changes) === 1;
   }
 
   getAlert(installId, alertId) {
@@ -205,6 +212,25 @@ export class AlertStore {
     return Number(row.cnt);
   }
 
+  countDistinctActiveStops() {
+    const row = this.db.prepare(`
+      SELECT COUNT(DISTINCT stop_id) AS cnt
+      FROM alerts
+      WHERE state IN ('armed', 'sending')
+    `).get();
+    return Number(row.cnt);
+  }
+
+  hasActiveAlertForStop(stopId) {
+    const row = this.db.prepare(`
+      SELECT 1 AS found
+      FROM alerts
+      WHERE state IN ('armed', 'sending') AND stop_id = ?
+      LIMIT 1
+    `).get(stopId);
+    return Boolean(row);
+  }
+
   createAlertTransactional({
     installId,
     alertId,
@@ -220,6 +246,7 @@ export class AlertStore {
     expiresAtMs,
     maxActivePerInstall,
     maxGlobalActive,
+    maxDistinctArmedStops = null,
   }) {
     return this.#inTransaction(() => {
       const existing = this.db.prepare(
@@ -241,6 +268,8 @@ export class AlertStore {
         return { status: 'conflict', alert: existing };
       }
 
+      this.expireArmedAlerts(nowMs);
+
       const installActive = this.countActiveAlertsForInstallation(installId);
       if (installActive >= maxActivePerInstall) {
         return { status: 'max_active_alerts' };
@@ -248,6 +277,14 @@ export class AlertStore {
 
       const globalActive = this.countGlobalActiveAlerts();
       if (globalActive >= maxGlobalActive) {
+        return { status: 'capacity_exceeded' };
+      }
+
+      if (
+        typeof maxDistinctArmedStops === 'number'
+        && !this.hasActiveAlertForStop(stopId)
+        && this.countDistinctActiveStops() >= maxDistinctArmedStops
+      ) {
         return { status: 'capacity_exceeded' };
       }
 
@@ -272,6 +309,12 @@ export class AlertStore {
         expiresAtMs,
         nowMs,
       );
+
+      this.db.prepare(`
+        UPDATE installations
+        SET updated_at = ?
+        WHERE id = ?
+      `).run(nowMs, installId);
 
       const created = this.db.prepare(
         'SELECT * FROM alerts WHERE installation_id = ? AND id = ?',
@@ -307,6 +350,12 @@ export class AlertStore {
         WHERE installation_id = ? AND id = ? AND state = 'armed'
       `).run(nowMs, nowMs, installId, alertId);
 
+      this.db.prepare(`
+        UPDATE installations
+        SET updated_at = ?
+        WHERE id = ?
+      `).run(nowMs, installId);
+
       const updated = this.db.prepare(
         'SELECT * FROM alerts WHERE installation_id = ? AND id = ?',
       ).get(installId, alertId);
@@ -326,6 +375,56 @@ export class AlertStore {
       WHERE state = 'armed' AND expires_at <= ?
     `).run(nowMs, nowMs);
     return Number(res.changes);
+  }
+
+  /**
+   * Prunes old terminal alerts and stale inactive abandoned installations
+   * in bounded SQL batches. Never removes 'armed' or 'sending' rows, and
+   * never removes installations that still have any remaining alert rows.
+   */
+  pruneExpiredRetention({
+    nowMs = Date.now(),
+    terminalAlertRetentionMs = 7 * 24 * 60 * 60 * 1000,
+    inactiveInstallationRetentionMs = 90 * 24 * 60 * 60 * 1000,
+    batchSize = 200,
+  } = {}) {
+    return this.#inTransaction(() => {
+      const alertCutoffMs = nowMs - terminalAlertRetentionMs;
+      const installCutoffMs = nowMs - inactiveInstallationRetentionMs;
+
+      const alertsRes = this.db.prepare(`
+        DELETE FROM alerts
+        WHERE rowid IN (
+          SELECT rowid
+          FROM alerts
+          WHERE state IN ('sent', 'cancelled', 'expired', 'failed')
+            AND updated_at <= ?
+          ORDER BY updated_at ASC
+          LIMIT ?
+        )
+      `).run(alertCutoffMs, batchSize);
+
+      const installsRes = this.db.prepare(`
+        DELETE FROM installations
+        WHERE id IN (
+          SELECT i.id
+          FROM installations i
+          WHERE i.updated_at <= ?
+            AND NOT EXISTS (
+              SELECT 1
+              FROM alerts a
+              WHERE a.installation_id = i.id
+            )
+          ORDER BY i.updated_at ASC
+          LIMIT ?
+        )
+      `).run(installCutoffMs, batchSize);
+
+      return {
+        prunedAlerts: Number(alertsRes.changes),
+        prunedInstallations: Number(installsRes.changes),
+      };
+    });
   }
 
   listEligibleArmedAlerts(nowMs = Date.now()) {
@@ -415,6 +514,22 @@ export class AlertStore {
           updated_at = ?
       WHERE installation_id = ? AND id = ? AND state = 'sending'
     `).run(reason, nowMs, installId, alertId);
+    return Number(res.changes) === 1;
+  }
+
+  /**
+   * Releases a claimed alert back to 'armed' (or 'expired' if past expires_at)
+   * when pre-send revalidation determines the ETA is no longer eligible before
+   * any provider network call is made.
+   */
+  releaseClaimedAlertToArmed(installId, alertId, nowMs = Date.now()) {
+    const res = this.db.prepare(`
+      UPDATE alerts
+      SET state = CASE WHEN expires_at <= ? THEN 'expired' ELSE 'armed' END,
+          attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+          updated_at = ?
+      WHERE installation_id = ? AND id = ? AND state = 'sending'
+    `).run(nowMs, nowMs, installId, alertId);
     return Number(res.changes) === 1;
   }
 }

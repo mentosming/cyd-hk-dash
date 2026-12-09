@@ -84,6 +84,7 @@ export function createHttpServer({
   config,
   store,
   kmbClient,
+  providers = null,
   poller = null,
   now = () => Date.now(),
   logger = console,
@@ -98,6 +99,18 @@ export function createHttpServer({
   });
 
   let inFlightRequests = 0;
+
+  function isPlatformPushAvailable(platform) {
+    if (!providers) return true;
+    const provider = providers[platform];
+    if (!provider || typeof provider.send !== 'function') {
+      return false;
+    }
+    if (typeof provider.isConfigured === 'function') {
+      return Boolean(provider.isConfigured());
+    }
+    return true;
+  }
 
   async function handleRequest(req, res) {
     const pathname = new URL(req.url || '/', 'http://localhost').pathname;
@@ -324,6 +337,11 @@ export function createHttpServer({
       return;
     }
 
+    if (!isPlatformPushAvailable(auth.installation.platform)) {
+      sendJson(res, 503, { error: 'push_unavailable' });
+      return;
+    }
+
     if (auth.installation.token_disabled === 1) {
       sendJson(res, 409, { error: 'token_disabled' });
       return;
@@ -332,6 +350,14 @@ export function createHttpServer({
     store.expireArmedAlerts(nowMs);
     if (store.countActiveAlertsForInstallation(auth.installId) >= config.maxActiveAlertsPerInstall) {
       sendJson(res, 429, { error: 'max_active_alerts' });
+      return;
+    }
+    if (
+      typeof config.maxDistinctArmedStops === 'number'
+      && !store.hasActiveAlertForStop(reqTuple.stopId)
+      && store.countDistinctActiveStops() >= config.maxDistinctArmedStops
+    ) {
+      sendJson(res, 503, { error: 'capacity_exceeded' });
       return;
     }
 
@@ -378,10 +404,10 @@ export function createHttpServer({
       expiresAtMs: createNowMs + config.alertTtlMs,
       maxActivePerInstall: config.maxActiveAlertsPerInstall,
       maxGlobalActive: config.maxGlobalActiveAlerts,
+      maxDistinctArmedStops: config.maxDistinctArmedStops,
     });
 
     if (created.status === 'created') {
-      poller?.wake();
       sendJson(res, 201, formatAlertDto(created.alert));
       return;
     }

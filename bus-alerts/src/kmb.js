@@ -149,7 +149,9 @@ export class KmbClient {
       normalized.push({ stop, seq, serviceType: itemSvc });
     }
 
-    this.routeStopCache.set(cacheKey, normalized, nowMs);
+    if (normalized.length > 0) {
+      this.routeStopCache.set(cacheKey, normalized, nowMs);
+    }
     return normalized;
   }
 
@@ -227,6 +229,16 @@ export class KmbClient {
     });
     if (!body || typeof body !== 'object' || !Array.isArray(body.data)) {
       throw new KmbUpstreamError('Malformed KMB stop-eta payload');
+    }
+    if (
+      (body.data_timestamp === undefined || body.data_timestamp === null)
+      && typeof body.generated_timestamp === 'string'
+      && body.generated_timestamp.trim() !== ''
+    ) {
+      return {
+        ...body,
+        data_timestamp: body.generated_timestamp,
+      };
     }
     return body;
   }

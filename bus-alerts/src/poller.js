@@ -1,5 +1,5 @@
 import { generateUuidV4 } from './crypto.js';
-import { selectMatchingEta } from './eta.js';
+import { isFreshDataTimestamp, selectMatchingEta } from './eta.js';
 
 async function runWithConcurrency(items, concurrency, worker) {
   let index = 0;
@@ -14,6 +14,8 @@ async function runWithConcurrency(items, concurrency, worker) {
 }
 
 export class AlertPoller {
+  #inFlightTicks = new Set();
+
   constructor({
     store,
     kmbClient,
@@ -30,9 +32,10 @@ export class AlertPoller {
     this.logger = logger;
 
     this.timer = null;
-    this.wakeTimer = null;
     this.running = false;
     this.tickInProgress = false;
+    this.lastTickStartedAtMs = 0;
+    this.activeTickPromise = null;
   }
 
   start() {
@@ -47,22 +50,26 @@ export class AlertPoller {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    if (this.wakeTimer) {
-      clearTimeout(this.wakeTimer);
-      this.wakeTimer = null;
+    return this.waitForIdle();
+  }
+
+  async waitForIdle() {
+    while (this.activeTickPromise || this.#inFlightTicks.size > 0) {
+      const pending = [];
+      if (this.activeTickPromise) pending.push(this.activeTickPromise);
+      for (const p of this.#inFlightTicks) pending.push(p);
+      await Promise.allSettled(pending);
     }
   }
 
   /**
-   * Wakes the poller so newly armed alerts already within lead time
-   * are evaluated on the immediate next tick.
+   * Coalesced, throttled wake request that never polls faster than pollIntervalMs.
    */
   wake() {
-    if (!this.running || this.wakeTimer) return;
-    this.wakeTimer = setTimeout(() => {
-      this.wakeTimer = null;
-      this.#runBackgroundTick();
-    }, 0);
+    if (!this.running || this.tickInProgress || this.timer) return;
+    const elapsedMs = this.lastTickStartedAtMs > 0 ? this.now() - this.lastTickStartedAtMs : this.config.pollIntervalMs;
+    const delayMs = Math.max(0, this.config.pollIntervalMs - elapsedMs);
+    this.#scheduleNext(delayMs);
   }
 
   #scheduleNext(delayMs) {
@@ -74,35 +81,66 @@ export class AlertPoller {
     }, delayMs);
   }
 
-  async #runBackgroundTick() {
-    if (!this.running || this.tickInProgress) return;
+  #runBackgroundTick() {
+    if (!this.running || this.tickInProgress) return null;
     this.tickInProgress = true;
-    try {
-      await this.runTick();
-    } catch (err) {
-      this.logger.error?.(`[poller] tick error: ${err?.message || 'unknown'}`);
-    } finally {
-      this.tickInProgress = false;
-      if (this.running) {
-        this.#scheduleNext(this.config.pollIntervalMs);
+    this.lastTickStartedAtMs = this.now();
+    const tickPromise = (async () => {
+      try {
+        await this.runTick();
+      } catch (err) {
+        this.logger.error?.(`[poller] tick error: ${err?.message || 'unknown'}`);
+      } finally {
+        this.tickInProgress = false;
+        if (this.activeTickPromise === tickPromise) {
+          this.activeTickPromise = null;
+        }
+        if (this.running) {
+          this.#scheduleNext(this.config.pollIntervalMs);
+        }
       }
-    }
+    })();
+    this.activeTickPromise = tickPromise;
+    return tickPromise;
   }
 
   /**
    * Executes one poll pass:
    * 1. Expires armed alerts past expires_at (never touches sending rows).
-   * 2. Groups eligible armed alerts by stopId (up to maxStopsPerTick).
-   * 3. Fetches /stop-eta/{stopId} ONCE per stop per tick.
-   * 4. Atomically claims matching alerts (armed -> sending) and dispatches push.
+   * 2. Prunes old terminal alerts and abandoned installations in bounded batches.
+   * 3. Groups eligible armed alerts by stopId (up to maxStopsPerTick).
+   * 4. Fetches /stop-eta/{stopId} ONCE per stop per tick, marking attempted stops polled in finally.
+   * 5. Atomically claims matching alerts (armed -> sending), rechecks ETA eligibility, and dispatches push.
    */
   async runTick() {
+    const tickPromise = this.#executeTick();
+    this.#inFlightTicks.add(tickPromise);
+    try {
+      return await tickPromise;
+    } finally {
+      this.#inFlightTicks.delete(tickPromise);
+    }
+  }
+
+  async #executeTick() {
     const nowMs = this.now();
     this.store.expireArmedAlerts(nowMs);
+    const pruned = this.store.pruneExpiredRetention({
+      nowMs,
+      terminalAlertRetentionMs: this.config.terminalAlertRetentionMs,
+      inactiveInstallationRetentionMs: this.config.inactiveInstallationRetentionMs,
+      batchSize: this.config.retentionPruneBatchSize,
+    });
 
     const eligible = this.store.listEligibleArmedAlerts(nowMs);
     if (eligible.length === 0) {
-      return { stopsPolled: 0, matched: 0, sent: 0 };
+      return {
+        stopsPolled: 0,
+        matched: 0,
+        sent: 0,
+        prunedAlerts: pruned.prunedAlerts,
+        prunedInstallations: pruned.prunedInstallations,
+      };
     }
 
     const byStop = new Map();
@@ -117,21 +155,28 @@ export class AlertPoller {
     }
 
     const stopEntries = [...byStop.entries()];
-    const stats = { stopsPolled: 0, matched: 0, sent: 0 };
+    const stats = {
+      stopsPolled: 0,
+      matched: 0,
+      sent: 0,
+      prunedAlerts: pruned.prunedAlerts,
+      prunedInstallations: pruned.prunedInstallations,
+    };
 
     await runWithConcurrency(stopEntries, this.config.maxUpstreamConcurrency, async ([stopId, alerts]) => {
       let responseBody;
       try {
         responseBody = await this.kmbClient.getStopEta(stopId);
         stats.stopsPolled += 1;
-        this.store.markStopPolled(stopId, this.now());
       } catch (err) {
         this.logger.warn?.(`[poller] KMB stop-eta failed for ${stopId}: ${err?.message || 'upstream_error'}`);
         return;
+      } finally {
+        this.store.markStopPolled(stopId, this.now());
       }
 
-      const evalNowMs = this.now();
       for (const alert of alerts) {
+        const evalNowMs = this.now();
         const match = selectMatchingEta({ alert, responseBody, nowMs: evalNowMs });
         if (!match) continue;
         stats.matched += 1;
@@ -141,7 +186,7 @@ export class AlertPoller {
           alertId: alert.id,
           deliveryEventId: generateUuidV4(),
           matchedEtaIso: match.etaIso,
-          nowMs: this.now(),
+          nowMs: evalNowMs,
         });
 
         if (!claimed) {
@@ -169,13 +214,25 @@ export class AlertPoller {
       return false;
     }
 
+    const sendNowMs = this.now();
+    const etaStillEligible = (
+      sendNowMs < claimed.expires_at
+      && match.etaMs > sendNowMs
+      && match.etaMs <= sendNowMs + claimed.lead_minutes * 60_000
+      && isFreshDataTimestamp(match.dataTimestampMs, sendNowMs)
+    );
+    if (!etaStillEligible) {
+      this.store.releaseClaimedAlertToArmed(claimed.installation_id, claimed.id, sendNowMs);
+      return false;
+    }
+
     let result;
     try {
       result = await provider.send({
         alert: claimed,
         token: claimed.token,
         etaMs: match.etaMs,
-        nowMs: this.now(),
+        nowMs: sendNowMs,
       });
     } catch {
       result = { status: 'ambiguous', reason: 'provider_exception' };
@@ -189,7 +246,12 @@ export class AlertPoller {
     }
 
     if (result.status === 'token_invalid') {
-      this.store.disableInstallationToken(claimed.installation_id, result.reason || 'token_invalid', doneNowMs);
+      this.store.disableInstallationToken(
+        claimed.installation_id,
+        claimed.token,
+        result.reason || 'token_invalid',
+        doneNowMs,
+      );
       this.store.markAlertFailed(claimed.installation_id, claimed.id, 'token_invalid', doneNowMs);
       return false;
     }

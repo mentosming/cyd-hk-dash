@@ -44,12 +44,33 @@ export function createApp({
     config,
     store: alertStore,
     kmbClient: kmb,
+    providers: resolvedProviders,
     poller,
     now,
     logger,
   });
 
   let listening = false;
+  let startingPromise = null;
+  let closingPromise = null;
+  let closed = false;
+  let storeClosed = false;
+
+  async function closeProviders() {
+    if (!resolvedProviders || typeof resolvedProviders !== 'object') return;
+    const uniqueProviders = new Set(Object.values(resolvedProviders));
+    await Promise.allSettled(
+      [...uniqueProviders].map(async (provider) => {
+        if (provider && typeof provider.close === 'function') {
+          try {
+            await provider.close();
+          } catch (err) {
+            logger.warn?.(`[app] provider close error: ${err?.message || 'unknown'}`);
+          }
+        }
+      }),
+    );
+  }
 
   return {
     config,
@@ -61,31 +82,97 @@ export function createApp({
     recoveredInFlight,
 
     async start() {
-      await new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(config.port, config.host, () => {
-          server.off('error', reject);
-          listening = true;
-          resolve();
-        });
-      });
-      if (autoStartPoller) {
-        poller.start();
+      if (closed || closingPromise) {
+        throw new Error('Cannot start app after close');
       }
-      const addr = server.address();
-      return {
-        host: typeof addr === 'object' && addr ? addr.address : config.host,
-        port: typeof addr === 'object' && addr ? addr.port : config.port,
-      };
+      if (listening) {
+        const addr = server.address();
+        return {
+          host: typeof addr === 'object' && addr ? addr.address : config.host,
+          port: typeof addr === 'object' && addr ? addr.port : config.port,
+        };
+      }
+      if (startingPromise) {
+        return startingPromise;
+      }
+
+      startingPromise = (async () => {
+        try {
+          await new Promise((resolve, reject) => {
+            const onError = (err) => {
+              server.off('listening', onListening);
+              reject(err);
+            };
+            const onListening = () => {
+              server.off('error', onError);
+              listening = true;
+              resolve();
+            };
+            server.once('error', onError);
+            server.once('listening', onListening);
+            server.listen(config.port, config.host);
+          });
+
+          if (closed || closingPromise) {
+            if (listening) {
+              listening = false;
+              await new Promise((resolve) => server.close(() => resolve()));
+            }
+            throw new Error('App closed during startup');
+          }
+
+          if (autoStartPoller) {
+            poller.start();
+          }
+          const addr = server.address();
+          return {
+            host: typeof addr === 'object' && addr ? addr.address : config.host,
+            port: typeof addr === 'object' && addr ? addr.port : config.port,
+          };
+        } finally {
+          startingPromise = null;
+        }
+      })();
+
+      return startingPromise;
     },
 
     async close() {
-      poller.stop();
-      if (listening) {
-        listening = false;
-        await new Promise((resolve) => server.close(() => resolve()));
+      if (closingPromise) {
+        return closingPromise;
       }
-      alertStore.close();
+
+      closingPromise = (async () => {
+        closed = true;
+
+        const pollerDrain = Promise.resolve(poller.stop());
+
+        if (startingPromise) {
+          await startingPromise.catch(() => {});
+        }
+
+        if (listening) {
+          listening = false;
+          await new Promise((resolve) => server.close(() => resolve()));
+        }
+
+        await pollerDrain.catch((err) => {
+          logger.warn?.(`[app] poller drain error: ${err?.message || 'unknown'}`);
+        });
+
+        await closeProviders();
+
+        if (!storeClosed) {
+          storeClosed = true;
+          try {
+            alertStore.close();
+          } catch (err) {
+            logger.warn?.(`[app] store close error: ${err?.message || 'unknown'}`);
+          }
+        }
+      })();
+
+      return closingPromise;
     },
   };
 }

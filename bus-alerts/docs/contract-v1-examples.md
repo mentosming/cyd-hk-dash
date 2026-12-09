@@ -6,6 +6,13 @@ Deep-link scheme: `hkcardash` (configurable via `APP_URL_SCHEME`)
 
 Bundle ID: `com.kmai.hkcardash`
 
+Security & Operational Defaults:
+- Terminate HTTPS at a reverse proxy in staging/production (`HOST=127.0.0.1` by default; `X-Forwarded-For` is ignored unless the peer IP is in `TRUSTED_PROXY_IPS`).
+- All write endpoints require `Authorization: Bearer <43-char canonical base64url of 32 random bytes>`, `Content-Type: application/json`, and request bodies `<= 16384` bytes (`MAX_BODY_BYTES`). Responses include `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- Concurrency cap: `128` in-flight HTTP requests (`503 server_busy` when exceeded).
+- Normal poll cadence: `POLL_INTERVAL_MS=15000` (15s regular polling interval; arming an alert does not bypass the poll cadence).
+- Terminal retention: terminal alerts (`sent`, `cancelled`, `expired`, `failed`) are retained for `7 days` (`TERMINAL_ALERT_RETENTION_MS`) for idempotency/dedupe and `GET` lookup before bounded batch pruning; inactive installations with no remaining alerts are pruned after `90 days` (`INACTIVE_INSTALLATION_RETENTION_MS`).
+
 ---
 
 ## 1. Health Check
@@ -51,6 +58,13 @@ Content-Type: application/json
 }
 ```
 
+### Limits & Error Responses
+
+- Initial registration rate limit: `20` requests per `10 minutes` per client IP (`429 rate_limited` with `Retry-After`).
+- Token rotation rate limit: `30` requests per `1 minute` per installation (`429 rate_limited` with `Retry-After`).
+- Global installation cap: `50000` (`503 capacity_exceeded`).
+- `409 Conflict` (attempting to change `platform` for an existing `installId`): `{ "error": "platform_mismatch" }`.
+
 ---
 
 ## 3. Arm One-Shot Alert (Idempotent)
@@ -94,6 +108,10 @@ Content-Type: application/json
   ```json
   { "error": "alert_id_conflict", "state": "armed" }
   ```
+- `409 Conflict` (installation push token disabled after permanent provider rejection; rotate token first):
+  ```json
+  { "error": "token_disabled" }
+  ```
 - `422 Unprocessable Entity` (loop route with omitted `stopSequence`):
   ```json
   {
@@ -102,9 +120,21 @@ Content-Type: application/json
     "candidateSequences": [2, 12]
   }
   ```
-- `429 Too Many Requests` (more than 5 active alerts for installation):
+- `429 Too Many Requests` (per-installation write rate limit: default `30` requests / `1 minute`):
+  ```json
+  { "error": "rate_limited", "retryAfterSeconds": 15 }
+  ```
+- `429 Too Many Requests` (more than `5` active alerts for installation):
   ```json
   { "error": "max_active_alerts" }
+  ```
+- `503 Service Unavailable` (push provider for installation's platform is not configured/available):
+  ```json
+  { "error": "push_unavailable" }
+  ```
+- `503 Service Unavailable` (global active alert cap `10000` or distinct armed stop cap `50` reached):
+  ```json
+  { "error": "capacity_exceeded" }
   ```
 - `503 Service Unavailable` (KMB metadata upstream unavailable):
   ```json

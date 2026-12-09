@@ -2,8 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeIp } from './ip.js';
 
+export const MIN_LEAD_WINDOW_MS = 3 * 60 * 1000;
+const DEFAULT_MAX_STOPS_PER_TICK = 50;
+const DEFAULT_TERMINAL_ALERT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_INACTIVE_INSTALLATION_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+const DEFAULT_RETENTION_PRUNE_BATCH_SIZE = 200;
+
+function hasEnvValue(raw) {
+  return raw !== undefined && raw !== null && raw !== '';
+}
+
 function parseBoundedInt(raw, fallback, min, max, name) {
-  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (!hasEnvValue(raw)) return fallback;
   const n = Number(raw);
   if (!Number.isSafeInteger(n) || n < min || n > max) {
     throw new Error(`Invalid integer config ${name}: expected [${min}, ${max}]`);
@@ -64,6 +74,38 @@ export function loadConfig(env = process.env) {
     throw new Error(`Invalid APP_URL_SCHEME "${appUrlScheme}"`);
   }
 
+  const kmbTimeoutMs = parseBoundedInt(env.KMB_TIMEOUT_MS, 5000, 100, 30000, 'KMB_TIMEOUT_MS');
+  const pollIntervalMs = parseBoundedInt(env.POLL_INTERVAL_MS, 15000, 50, 300000, 'POLL_INTERVAL_MS');
+  const maxUpstreamConcurrency = parseBoundedInt(env.MAX_UPSTREAM_CONCURRENCY, 4, 1, 32, 'MAX_UPSTREAM_CONCURRENCY');
+
+  const availableTickFetchBudgetMs = MIN_LEAD_WINDOW_MS - pollIntervalMs;
+  if (availableTickFetchBudgetMs < kmbTimeoutMs) {
+    throw new Error(
+      `Invalid polling config: POLL_INTERVAL_MS (${pollIntervalMs}) + KMB_TIMEOUT_MS (${kmbTimeoutMs}) exceeds minimum lead window (${MIN_LEAD_WINDOW_MS}ms)`,
+    );
+  }
+
+  const derivedMaxPollableStops = Math.floor(availableTickFetchBudgetMs / kmbTimeoutMs) * maxUpstreamConcurrency;
+  const maxStopsPerTick = hasEnvValue(env.MAX_STOPS_PER_TICK)
+    ? parseBoundedInt(env.MAX_STOPS_PER_TICK, DEFAULT_MAX_STOPS_PER_TICK, 1, 1000, 'MAX_STOPS_PER_TICK')
+    : Math.min(DEFAULT_MAX_STOPS_PER_TICK, derivedMaxPollableStops);
+
+  if (maxStopsPerTick > derivedMaxPollableStops) {
+    throw new Error(
+      `Invalid polling config: MAX_STOPS_PER_TICK (${maxStopsPerTick}) exceeds pollable capacity (${derivedMaxPollableStops}) for minimum lead window (${MIN_LEAD_WINDOW_MS}ms)`,
+    );
+  }
+
+  const maxDistinctArmedStops = hasEnvValue(env.MAX_DISTINCT_ARMED_STOPS)
+    ? parseBoundedInt(env.MAX_DISTINCT_ARMED_STOPS, maxStopsPerTick, 1, 1000, 'MAX_DISTINCT_ARMED_STOPS')
+    : maxStopsPerTick;
+
+  if (maxDistinctArmedStops > maxStopsPerTick) {
+    throw new Error(
+      `Invalid polling config: MAX_DISTINCT_ARMED_STOPS (${maxDistinctArmedStops}) cannot exceed MAX_STOPS_PER_TICK (${maxStopsPerTick})`,
+    );
+  }
+
   return Object.freeze({
     host: (env.HOST || '127.0.0.1').trim(),
     port: parseBoundedInt(env.PORT, 8787, 0, 65535, 'PORT'),
@@ -72,20 +114,42 @@ export function loadConfig(env = process.env) {
     appUrlScheme,
 
     kmbBaseUrl: (env.KMB_BASE_URL || 'https://data.etabus.gov.hk').trim().replace(/\/+$/, ''),
-    kmbTimeoutMs: parseBoundedInt(env.KMB_TIMEOUT_MS, 5000, 100, 30000, 'KMB_TIMEOUT_MS'),
+    kmbTimeoutMs,
     kmbMaxResponseBytes: parseBoundedInt(env.KMB_MAX_RESPONSE_BYTES, 2 * 1024 * 1024, 1024, 16 * 1024 * 1024, 'KMB_MAX_RESPONSE_BYTES'),
     routeStopCacheTtlMs: parseBoundedInt(env.ROUTE_STOP_CACHE_TTL_MS, 6 * 60 * 60 * 1000, 1000, 7 * 24 * 60 * 60 * 1000, 'ROUTE_STOP_CACHE_TTL_MS'),
     stopCacheTtlMs: parseBoundedInt(env.STOP_CACHE_TTL_MS, 24 * 60 * 60 * 1000, 1000, 7 * 24 * 60 * 60 * 1000, 'STOP_CACHE_TTL_MS'),
 
-    pollIntervalMs: parseBoundedInt(env.POLL_INTERVAL_MS, 15000, 50, 300000, 'POLL_INTERVAL_MS'),
+    pollIntervalMs,
     alertTtlMs: parseBoundedInt(env.ALERT_TTL_MS, 60 * 60 * 1000, 60 * 1000, 2 * 60 * 60 * 1000, 'ALERT_TTL_MS'),
     maxActiveAlertsPerInstall: parseBoundedInt(env.MAX_ACTIVE_ALERTS_PER_INSTALL, 5, 1, 50, 'MAX_ACTIVE_ALERTS_PER_INSTALL'),
     maxGlobalActiveAlerts: parseBoundedInt(env.MAX_GLOBAL_ACTIVE_ALERTS, 10000, 1, 1_000_000, 'MAX_GLOBAL_ACTIVE_ALERTS'),
     maxInstallations: parseBoundedInt(env.MAX_INSTALLATIONS, 50000, 1, 5_000_000, 'MAX_INSTALLATIONS'),
     maxConcurrentRequests: parseBoundedInt(env.MAX_CONCURRENT_REQUESTS, 128, 1, 4096, 'MAX_CONCURRENT_REQUESTS'),
     maxBodyBytes: parseBoundedInt(env.MAX_BODY_BYTES, 16384, 256, 1024 * 1024, 'MAX_BODY_BYTES'),
-    maxStopsPerTick: parseBoundedInt(env.MAX_STOPS_PER_TICK, 50, 1, 1000, 'MAX_STOPS_PER_TICK'),
-    maxUpstreamConcurrency: parseBoundedInt(env.MAX_UPSTREAM_CONCURRENCY, 4, 1, 32, 'MAX_UPSTREAM_CONCURRENCY'),
+    maxStopsPerTick,
+    maxDistinctArmedStops,
+    maxUpstreamConcurrency,
+    terminalAlertRetentionMs: parseBoundedInt(
+      env.TERMINAL_ALERT_RETENTION_MS,
+      DEFAULT_TERMINAL_ALERT_RETENTION_MS,
+      60 * 1000,
+      365 * 24 * 60 * 60 * 1000,
+      'TERMINAL_ALERT_RETENTION_MS',
+    ),
+    inactiveInstallationRetentionMs: parseBoundedInt(
+      env.INACTIVE_INSTALLATION_RETENTION_MS,
+      DEFAULT_INACTIVE_INSTALLATION_RETENTION_MS,
+      60 * 1000,
+      3650 * 24 * 60 * 60 * 1000,
+      'INACTIVE_INSTALLATION_RETENTION_MS',
+    ),
+    retentionPruneBatchSize: parseBoundedInt(
+      env.RETENTION_PRUNE_BATCH_SIZE,
+      DEFAULT_RETENTION_PRUNE_BATCH_SIZE,
+      1,
+      5000,
+      'RETENTION_PRUNE_BATCH_SIZE',
+    ),
 
     regIpRateLimitMax: parseBoundedInt(env.REG_IP_RATE_LIMIT_MAX, 20, 1, 10000, 'REG_IP_RATE_LIMIT_MAX'),
     regIpRateLimitWindowMs: parseBoundedInt(env.REG_IP_RATE_LIMIT_WINDOW_MS, 10 * 60 * 1000, 1000, 24 * 60 * 60 * 1000, 'REG_IP_RATE_LIMIT_WINDOW_MS'),

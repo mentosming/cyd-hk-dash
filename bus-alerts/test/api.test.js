@@ -303,3 +303,292 @@ test('API lifecycle: auth, rotation, validation, idempotency, cap 429, cancel 40
   assert.equal(delSent.status, 409);
   assert.equal(delSent.json.state, 'sent');
 });
+
+test('unconfigured push providers reject new arm with 503 push_unavailable without leaking credentials; reads/cancels/replays remain stable', async (t) => {
+  let kmbCalls = 0;
+  const kmbStub = await startStubKmbServer((req, res) => {
+    kmbCalls += 1;
+    if (req.url === '/v1/transport/kmb/route-stop/1A/outbound/1') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [{ route: '1A', bound: 'O', service_type: '1', seq: '4', stop: '0123456789ABCDEF' }],
+      }));
+      return;
+    }
+    if (req.url === '/v1/transport/kmb/stop/0123456789ABCDEF') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: { stop: '0123456789ABCDEF', name_tc: '尖沙咀碼頭', name_en: 'STAR FERRY' } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [] }));
+  });
+  t.after(() => kmbStub.close());
+
+  const fakeNow = Date.parse('2026-12-09T01:00:00.000Z');
+  // Default providers constructed without APNs/FCM credentials -> isConfigured() === false
+  const config = loadConfig({
+    HOST: '127.0.0.1',
+    PORT: '0',
+    DB_PATH: ':memory:',
+    KMB_BASE_URL: kmbStub.baseUrl,
+  });
+
+  const app = createApp({
+    config,
+    now: () => fakeNow,
+    autoStartPoller: false,
+  });
+  const bound = await app.start();
+  t.after(() => app.close());
+  const baseUrl = `http://${bound.host}:${bound.port}`;
+
+  const iosInstallId = generateUuidV4();
+  const iosSecret = generateInstallationSecret();
+  const androidInstallId = generateUuidV4();
+  const androidSecret = generateInstallationSecret();
+
+  const regIos = await apiRequest(baseUrl, 'PUT', `/v1/installations/${iosInstallId}`, {
+    secret: iosSecret,
+    body: { platform: 'ios', token: 'a'.repeat(64) },
+  });
+  assert.equal(regIos.status, 201);
+
+  const regAndroid = await apiRequest(baseUrl, 'PUT', `/v1/installations/${androidInstallId}`, {
+    secret: androidSecret,
+    body: { platform: 'android', token: 'fcm_token_sample_1234567890abcdef' },
+  });
+  assert.equal(regAndroid.status, 201);
+
+  const alertBody = {
+    stopId: '0123456789ABCDEF',
+    route: '1A',
+    direction: 'O',
+    serviceType: 1,
+    leadMinutes: 5,
+  };
+
+  const iosArm = await apiRequest(baseUrl, 'PUT', `/v1/installations/${iosInstallId}/alerts/${generateUuidV4()}`, {
+    secret: iosSecret,
+    body: alertBody,
+  });
+  assert.equal(iosArm.status, 503);
+  assert.deepEqual(iosArm.json, { error: 'push_unavailable' });
+  assert.doesNotMatch(iosArm.text, /privateKey|teamId|keyId|clientEmail|projectId/i);
+
+  const androidArm = await apiRequest(baseUrl, 'PUT', `/v1/installations/${androidInstallId}/alerts/${generateUuidV4()}`, {
+    secret: androidSecret,
+    body: alertBody,
+  });
+  assert.equal(androidArm.status, 503);
+  assert.deepEqual(androidArm.json, { error: 'push_unavailable' });
+  assert.equal(kmbCalls, 0, 'Unconfigured push must reject before calling KMB upstream');
+
+  // Pre-existing alert remains readable, idempotently replayable, and cancellable
+  const existingAlertId = generateUuidV4();
+  app.store.createAlertTransactional({
+    installId: iosInstallId,
+    alertId: existingAlertId,
+    stopId: '0123456789ABCDEF',
+    route: '1A',
+    direction: 'O',
+    serviceType: 1,
+    requestedStopSequence: null,
+    stopSequence: 4,
+    stopName: '尖沙咀碼頭',
+    leadMinutes: 5,
+    nowMs: fakeNow,
+    expiresAtMs: fakeNow + 60 * 60 * 1000,
+    maxActivePerInstall: 5,
+    maxGlobalActive: 100,
+  });
+
+  const getExisting = await apiRequest(baseUrl, 'GET', `/v1/installations/${iosInstallId}/alerts/${existingAlertId}`, {
+    secret: iosSecret,
+  });
+  assert.equal(getExisting.status, 200);
+  assert.equal(getExisting.json.state, 'armed');
+
+  const replayExisting = await apiRequest(baseUrl, 'PUT', `/v1/installations/${iosInstallId}/alerts/${existingAlertId}`, {
+    secret: iosSecret,
+    body: alertBody,
+  });
+  assert.equal(replayExisting.status, 200);
+  assert.equal(replayExisting.json.id, existingAlertId);
+
+  const cancelExisting = await apiRequest(baseUrl, 'DELETE', `/v1/installations/${iosInstallId}/alerts/${existingAlertId}`, {
+    secret: iosSecret,
+  });
+  assert.equal(cancelExisting.status, 200);
+  assert.equal(cancelExisting.json.state, 'cancelled');
+
+  // Partial config: injected provider without isConfigured remains supported while unconfigured platform rejects
+  const partialApp = createApp({
+    config,
+    now: () => fakeNow,
+    autoStartPoller: false,
+    providers: {
+      ios: { isConfigured: () => false, send: async () => ({ status: 'sent' }) },
+      android: { send: async () => ({ status: 'sent' }) },
+    },
+  });
+  const partialBound = await partialApp.start();
+  t.after(() => partialApp.close());
+  const partialBaseUrl = `http://${partialBound.host}:${partialBound.port}`;
+
+  await apiRequest(partialBaseUrl, 'PUT', `/v1/installations/${iosInstallId}`, {
+    secret: iosSecret,
+    body: { platform: 'ios', token: 'a'.repeat(64) },
+  });
+  await apiRequest(partialBaseUrl, 'PUT', `/v1/installations/${androidInstallId}`, {
+    secret: androidSecret,
+    body: { platform: 'android', token: 'fcm_token_sample_1234567890abcdef' },
+  });
+
+  const partialIosArm = await apiRequest(partialBaseUrl, 'PUT', `/v1/installations/${iosInstallId}/alerts/${generateUuidV4()}`, {
+    secret: iosSecret,
+    body: alertBody,
+  });
+  assert.equal(partialIosArm.status, 503);
+  assert.deepEqual(partialIosArm.json, { error: 'push_unavailable' });
+
+  const partialAndroidArm = await apiRequest(partialBaseUrl, 'PUT', `/v1/installations/${androidInstallId}/alerts/${generateUuidV4()}`, {
+    secret: androidSecret,
+    body: alertBody,
+  });
+  assert.equal(partialAndroidArm.status, 201);
+});
+
+test('polling config derivation/validation and transactional distinct-stop capacity without per-arm immediate wake', async (t) => {
+  // Cannot guarantee 3-minute lead window when pollIntervalMs + kmbTimeoutMs > 180_000
+  assert.throws(
+    () => loadConfig({ POLL_INTERVAL_MS: '178000', KMB_TIMEOUT_MS: '5000' }),
+    /minimum lead window/i,
+  );
+  // Explicit MAX_STOPS_PER_TICK exceeding pollable capacity fails configuration
+  assert.throws(
+    () => loadConfig({
+      POLL_INTERVAL_MS: '15000',
+      KMB_TIMEOUT_MS: '30000',
+      MAX_UPSTREAM_CONCURRENCY: '1',
+      MAX_STOPS_PER_TICK: '10',
+    }),
+    /exceeds pollable capacity/i,
+  );
+  // Omitted MAX_STOPS_PER_TICK derives cap safely within 3-minute lead window
+  const derived = loadConfig({
+    POLL_INTERVAL_MS: '15000',
+    KMB_TIMEOUT_MS: '30000',
+    MAX_UPSTREAM_CONCURRENCY: '1',
+  });
+  assert.equal(derived.maxStopsPerTick, 5);
+  assert.equal(derived.maxDistinctArmedStops, 5);
+  // MAX_DISTINCT_ARMED_STOPS cannot exceed one tick budget
+  assert.throws(
+    () => loadConfig({ MAX_STOPS_PER_TICK: '2', MAX_DISTINCT_ARMED_STOPS: '3' }),
+    /cannot exceed MAX_STOPS_PER_TICK/i,
+  );
+
+  let stopEtaRequests = 0;
+  const kmbStub = await startStubKmbServer((req, res) => {
+    if (req.url.startsWith('/v1/transport/kmb/stop-eta/')) {
+      stopEtaRequests += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [] }));
+      return;
+    }
+    if (req.url === '/v1/transport/kmb/route-stop/1A/outbound/1') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [
+          { route: '1A', bound: 'O', service_type: '1', seq: '1', stop: '0000000000000001' },
+          { route: '1A', bound: 'O', service_type: '1', seq: '2', stop: '0000000000000002' },
+          { route: '1A', bound: 'O', service_type: '1', seq: '3', stop: '0000000000000003' },
+        ],
+      }));
+      return;
+    }
+    if (req.url.startsWith('/v1/transport/kmb/stop/')) {
+      const stopId = req.url.split('/').pop();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: { stop: stopId, name_tc: `站${stopId.slice(-1)}`, name_en: `STOP ${stopId.slice(-1)}` } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [] }));
+  });
+  t.after(() => kmbStub.close());
+
+  const fakeNow = Date.parse('2026-12-09T01:00:00.000Z');
+  const config = loadConfig({
+    HOST: '127.0.0.1',
+    PORT: '0',
+    DB_PATH: ':memory:',
+    KMB_BASE_URL: kmbStub.baseUrl,
+    POLL_INTERVAL_MS: '60000',
+    MAX_STOPS_PER_TICK: '2',
+  });
+
+  const app = createApp({
+    config,
+    now: () => fakeNow,
+    autoStartPoller: true,
+    providers: {
+      ios: { send: async () => ({ status: 'sent' }) },
+      android: { send: async () => ({ status: 'sent' }) },
+    },
+  });
+  const bound = await app.start();
+  t.after(() => app.close());
+  const baseUrl = `http://${bound.host}:${bound.port}`;
+
+  const installId = generateUuidV4();
+  const secret = generateInstallationSecret();
+  await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}`, {
+    secret,
+    body: { platform: 'ios', token: 'a'.repeat(64) },
+  });
+
+  const armStop1 = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/alerts/${generateUuidV4()}`, {
+    secret,
+    body: { stopId: '0000000000000001', route: '1A', direction: 'O', serviceType: 1, leadMinutes: 3 },
+  });
+  assert.equal(armStop1.status, 201);
+
+  const armStop2 = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/alerts/${generateUuidV4()}`, {
+    secret,
+    body: { stopId: '0000000000000002', route: '1A', direction: 'O', serviceType: 1, leadMinutes: 3 },
+  });
+  assert.equal(armStop2.status, 201);
+
+  // Second alert on already-armed stop 1 does not consume a new distinct stop slot
+  const armStop1Again = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/alerts/${generateUuidV4()}`, {
+    secret,
+    body: { stopId: '0000000000000001', route: '1A', direction: 'O', serviceType: 1, leadMinutes: 5 },
+  });
+  assert.equal(armStop1Again.status, 201);
+
+  // Third distinct stop exceeds configured pollable capacity (2) -> 503 capacity_exceeded
+  const armStop3 = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/alerts/${generateUuidV4()}`, {
+    secret,
+    body: { stopId: '0000000000000003', route: '1A', direction: 'O', serviceType: 1, leadMinutes: 3 },
+  });
+  assert.equal(armStop3.status, 503);
+  assert.deepEqual(armStop3.json, { error: 'capacity_exceeded' });
+
+  // Cancelling stop 2 frees its distinct stop slot for stop 3
+  const cancelStop2 = await apiRequest(baseUrl, 'DELETE', `/v1/installations/${installId}/alerts/${armStop2.json.id}`, {
+    secret,
+  });
+  assert.equal(cancelStop2.status, 200);
+
+  const armStop3AfterCancel = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/alerts/${generateUuidV4()}`, {
+    secret,
+    body: { stopId: '0000000000000003', route: '1A', direction: 'O', serviceType: 1, leadMinutes: 3 },
+  });
+  assert.equal(armStop3AfterCancel.status, 201);
+
+  // Arming must not trigger immediate per-arm wake polling before pollIntervalMs
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(stopEtaRequests, 0, 'Arming alerts must not trigger immediate per-arm wake polling');
+});
