@@ -74,6 +74,8 @@ final class BusAlertManager: ObservableObject {
     struct PendingArmAttempt: Codable, Equatable {
         let alertId: String
         let leadMinutes: BusAlertLeadMinutes
+        /// Nil means the unresolved attempt is an immediate alert. Missing on older persisted files.
+        var notifyWindow: BusAlertNotifyWindow? = nil
     }
 
     private struct PersistedStoreEnvelope: Codable {
@@ -140,16 +142,7 @@ final class BusAlertManager: ObservableObject {
     func record(for target: BusAlertTarget, now: Date = Date()) -> BusAlertRecord? {
         guard let rec = alertsByTargetKey[target.canonicalKey] else { return nil }
         if rec.isEffectivelyExpired(now: now) {
-            return BusAlertRecord(
-                id: rec.id,
-                state: .expired,
-                expiresAt: rec.expiresAt,
-                stopId: rec.stopId,
-                route: rec.route,
-                direction: rec.direction,
-                serviceType: rec.serviceType,
-                stopSequence: rec.stopSequence,
-                leadMinutes: rec.leadMinutes)
+            return rec.replacing(state: .expired)
         }
         return rec
     }
@@ -253,7 +246,11 @@ final class BusAlertManager: ObservableObject {
 
     // MARK: - Arm One-Shot Alert
 
-    func arm(target: BusAlertTarget, leadMinutes: BusAlertLeadMinutes) async {
+    func arm(
+        target: BusAlertTarget,
+        leadMinutes: BusAlertLeadMinutes,
+        notifyWindow: BusAlertNotifyWindow? = nil
+    ) async {
         let key = target.canonicalKey
         guard !inFlightTargetKeys.contains(key) else { return }
         inFlightTargetKeys.insert(key)
@@ -263,6 +260,11 @@ final class BusAlertManager: ObservableObject {
 
         guard let client = apiClient else {
             lastErrorByTargetKey[key] = BusAlertAPIError.notConfigured.userMessage
+            return
+        }
+
+        if let notifyWindow, let reason = notifyWindow.rejectionReason() {
+            lastErrorByTargetKey[key] = reason
             return
         }
 
@@ -348,13 +350,16 @@ final class BusAlertManager: ObservableObject {
             return
         }
 
-        // 5. Reconcile any unresolved pending attempt before generating a new alertId or changing lead,
-        //    and persist the chosen (alertId, leadMinutes) BEFORE issuing PUT for crash safety.
+        // 5. Reconcile any unresolved pending attempt before generating a new alertId or changing
+        //    lead/window, and persist that identity BEFORE issuing PUT for crash safety.
+        //    A scheduled identity is never replaced by an immediate PUT while it is still unresolved.
         let alertId: String
         let isRetryingPendingAttempt: Bool
+        let windowForPut: BusAlertNotifyWindow?
         if let existingAttempt = pendingArmAttemptsByTargetKey[key] {
-            if existingAttempt.leadMinutes == leadMinutes {
+            if existingAttempt.leadMinutes == leadMinutes && existingAttempt.notifyWindow == notifyWindow {
                 alertId = existingAttempt.alertId
+                windowForPut = existingAttempt.notifyWindow
                 isRetryingPendingAttempt = true
                 persistAlerts(installId: creds.installId)
             } else {
@@ -365,22 +370,30 @@ final class BusAlertManager: ObservableObject {
                         lastErrorByTargetKey[key] = BusAlertAPIError.invalidResponse.userMessage
                         return
                     }
+                    guard matchesScheduledResponse(serverRecord, for: key, pending: existingAttempt) else {
+                        lastErrorByTargetKey[key] = Self.unconfirmedScheduleMessage
+                        return
+                    }
                     pendingArmAttemptsByTargetKey.removeValue(forKey: key)
                     alertsByTargetKey[key] = serverRecord
                     bumpRevision(for: key)
                     persistAlerts(installId: creds.installId)
                     if (serverRecord.state.isActive && !serverRecord.isEffectivelyExpired()) || serverRecord.state == .sent {
                         if serverRecord.state.isActive {
-                            lastErrorByTargetKey[key] = "伺服器已有進行中嘅提醒（提前 \(serverRecord.leadMinutes) 分鐘），請先取消再更改時間。"
+                            lastErrorByTargetKey[key] = activeAlertChangeMessage(serverRecord)
                         }
                         return
                     }
                     // Confirmed terminal (.cancelled / .expired / .failed): safe to allocate fresh alertId.
                     let freshId = UUID().uuidString.lowercased()
-                    pendingArmAttemptsByTargetKey[key] = PendingArmAttempt(alertId: freshId, leadMinutes: leadMinutes)
+                    pendingArmAttemptsByTargetKey[key] = PendingArmAttempt(
+                        alertId: freshId,
+                        leadMinutes: leadMinutes,
+                        notifyWindow: notifyWindow)
                     bumpRevision(for: key)
                     persistAlerts(installId: creds.installId)
                     alertId = freshId
+                    windowForPut = notifyWindow
                     isRetryingPendingAttempt = false
                 } catch BusAlertAPIError.notFound {
                     // Server confirmed pending alertId does not exist; clear pending without overwriting unrelated records.
@@ -389,10 +402,14 @@ final class BusAlertManager: ObservableObject {
                         alertsByTargetKey.removeValue(forKey: key)
                     }
                     let freshId = UUID().uuidString.lowercased()
-                    pendingArmAttemptsByTargetKey[key] = PendingArmAttempt(alertId: freshId, leadMinutes: leadMinutes)
+                    pendingArmAttemptsByTargetKey[key] = PendingArmAttempt(
+                        alertId: freshId,
+                        leadMinutes: leadMinutes,
+                        notifyWindow: notifyWindow)
                     bumpRevision(for: key)
                     persistAlerts(installId: creds.installId)
                     alertId = freshId
+                    windowForPut = notifyWindow
                     isRetryingPendingAttempt = false
                 } catch BusAlertAPIError.invalidCredentials {
                     handleLostCredentials(clearKeychain: true)
@@ -408,20 +425,34 @@ final class BusAlertManager: ObservableObject {
             }
         } else {
             let freshId = UUID().uuidString.lowercased()
-            pendingArmAttemptsByTargetKey[key] = PendingArmAttempt(alertId: freshId, leadMinutes: leadMinutes)
+            pendingArmAttemptsByTargetKey[key] = PendingArmAttempt(
+                alertId: freshId,
+                leadMinutes: leadMinutes,
+                notifyWindow: notifyWindow)
             bumpRevision(for: key)
             persistAlerts(installId: creds.installId)
             alertId = freshId
+            windowForPut = notifyWindow
             isRetryingPendingAttempt = false
         }
 
-        // 6. PUT /v1/installations/{installId}/alerts/{alertId}
+        // 6. Immediate alerts stay on /alerts/{alertId}. Scheduled alerts use /scheduled-alerts/{alertId}.
         do {
-            let record = try await client.armAlert(
-                credentials: creds,
-                alertId: alertId,
-                target: target,
-                leadMinutes: leadMinutes)
+            let record: BusAlertRecord
+            if let windowForPut {
+                record = try await client.armScheduledAlert(
+                    credentials: creds,
+                    alertId: alertId,
+                    target: target,
+                    leadMinutes: leadMinutes,
+                    window: windowForPut)
+            } else {
+                record = try await client.armAlert(
+                    credentials: creds,
+                    alertId: alertId,
+                    target: target,
+                    leadMinutes: leadMinutes)
+            }
             pendingArmAttemptsByTargetKey.removeValue(forKey: key)
             alertsByTargetKey[key] = record
             bumpRevision(for: key)
@@ -577,6 +608,18 @@ final class BusAlertManager: ObservableObject {
                   latest.id.lowercased() == alertIdToCheck.lowercased() else {
                 return
             }
+            if let pending = pendingArmAttemptsByTargetKey[key] {
+                guard matchesScheduledResponse(latest, for: key, pending: pending) else {
+                    lastErrorByTargetKey[key] = Self.unconfirmedScheduleMessage
+                    return
+                }
+            } else if let current = alertsByTargetKey[key], current.id.lowercased() == latest.id.lowercased() {
+                let matchesWindow = current.schedule?.matchesWireWindow(latest.schedule) ?? (latest.schedule == nil)
+                guard matchesWindow else {
+                    lastErrorByTargetKey[key] = Self.unconfirmedScheduleMessage
+                    return
+                }
+            }
             // Never regress an already-terminal local state for the same alert back to active.
             if let current = alertsByTargetKey[key],
                current.id.lowercased() == latest.id.lowercased(),
@@ -614,6 +657,14 @@ final class BusAlertManager: ObservableObject {
     }
 
     // MARK: - Private Helpers
+
+    private static let unconfirmedScheduleMessage = "伺服器未能確認原定時段，可以取消呢次提醒。"
+
+    private func matchesScheduledResponse(_ record: BusAlertRecord, for key: String, pending: PendingArmAttempt) -> Bool {
+        guard let expected = pending.notifyWindow else { return record.schedule == nil }
+        return record.matchesTargetKey(key) && record.leadMinutes == pending.leadMinutes.rawValue &&
+            expected.matchesWireWindow(record.schedule)
+    }
 
     private func isCurrentRegistration(installId: String, tokenHex: String) -> Bool {
         apnsTokenHex == tokenHex && credentialStore.loadExisting()?.installId == installId
@@ -758,16 +809,14 @@ final class BusAlertManager: ObservableObject {
     }
 
     private func replacingState(_ record: BusAlertRecord, with newState: BusAlertState) -> BusAlertRecord {
-        BusAlertRecord(
-            id: record.id,
-            state: newState,
-            expiresAt: record.expiresAt,
-            stopId: record.stopId,
-            route: record.route,
-            direction: record.direction,
-            serviceType: record.serviceType,
-            stopSequence: record.stopSequence,
-            leadMinutes: record.leadMinutes)
+        record.replacing(state: newState)
+    }
+
+    private func activeAlertChangeMessage(_ record: BusAlertRecord) -> String {
+        if let schedule = record.schedule {
+            return "伺服器已有進行中嘅指定時段提醒（香港時間 \(schedule.readout)，提前 \(record.leadMinutes) 分鐘），請先取消再更改。未改為即時提醒。"
+        }
+        return "伺服器已有進行中嘅提醒（提前 \(record.leadMinutes) 分鐘），請先取消再更改時間。"
     }
 
     private func hydratePersistedAlerts() {
