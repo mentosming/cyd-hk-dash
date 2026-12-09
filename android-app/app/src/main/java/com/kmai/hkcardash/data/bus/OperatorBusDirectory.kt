@@ -353,6 +353,15 @@ class OperatorBusDirectory(private val context: Context) {
         }
     }
 
+    private data class KmbTimetable(
+        val route: String,
+        val direction: String,
+        val sequence: Int,
+        val destination: String,
+        val eta: List<Long>,
+        val remark: String?,
+    )
+
     companion object {
         private const val CATALOG_URL = "https://data.hkbus.app/routeFareList.min.json"
         private const val KMB_STOP_ETA = "https://data.etabus.gov.hk/v1/transport/kmb/stop-eta"
@@ -386,7 +395,15 @@ class OperatorBusDirectory(private val context: Context) {
                     parseEtaMillis(row["eta"].textOrNull(), nowMillis), row["rmk_tc"].textOrNull(),
                 )
             }
-            return cards(stop, acc, ::kmbVisitKey)
+            val visitsById = stop.visits.associateBy { it.id }
+            val shownTimetables = HashSet<KmbTimetable>()
+            return cards(stop, acc, ::kmbVisitKey).filter { card ->
+                val visit = visitsById[card.id]
+                // Long Win can publish the same trip under multiple service types at one pole.
+                card.eta.isEmpty() || visit == null || shownTimetables.add(
+                    KmbTimetable(card.route, visit.direction, visit.sequence, card.destination, card.eta, card.remark),
+                )
+            }
         }
 
         private fun cards(

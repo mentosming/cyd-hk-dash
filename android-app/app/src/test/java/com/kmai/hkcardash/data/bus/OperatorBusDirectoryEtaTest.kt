@@ -19,15 +19,21 @@ class OperatorBusDirectoryEtaTest {
             listOf(
                 visit("alias-a", "A41", "機場", sequence = 4),
                 visit("alias-b", "A41", "機場", sequence = 4),
+                visit("variant-3", "A41", "機場", serviceType = "3", sequence = 4),
+                visit("variant-4", "A41", "機場", serviceType = "4", sequence = 4),
                 visit("return", "A41", "石門", direction = "I", sequence = 4),
             ),
         )
-        val event = row(
-            """{"co":"KMB","route":"A41","dir":"O","service_type":1,"seq":4,"eta":"2026-12-09T17:30:00+08:00","rmk_tc":"原定班次"}""",
+        val payload = """{"co":"KMB","route":"A41","dir":"O","service_type":1,"seq":4,"eta":"2026-12-09T17:30:00+08:00","rmk_tc":"原定班次"}"""
+        val event = row(payload)
+        val sameSchedule = row(payload.replace("\"service_type\":1", "\"service_type\":3"))
+        val laterSchedule = row(payload.replace("\"service_type\":1", "\"service_type\":4").replace("17:30:00", "17:40:00"))
+        val cards = OperatorBusDirectory.kmbArrivalCards(stop, listOf(event, event, sameSchedule, laterSchedule), NOW)
+        assertEquals(listOf("機場", "機場", "石門"), cards.map { it.destination })
+        assertEquals(
+            listOf(listOf(eta("2026-12-09T17:30:00+08:00")), listOf(eta("2026-12-09T17:40:00+08:00")), emptyList()),
+            cards.map { it.eta },
         )
-        val cards = OperatorBusDirectory.kmbArrivalCards(stop, listOf(event, event), NOW)
-        assertEquals(listOf("機場", "石門"), cards.map { it.destination })
-        assertEquals(listOf(listOf(eta("2026-12-09T17:30:00+08:00")), emptyList()), cards.map { it.eta })
     }
 
     @Test
