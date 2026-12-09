@@ -359,7 +359,7 @@ a:hover { color: var(--red-dk); }
 
   .handset-android { width: min(15rem, 100%); }
 
-  .shot-phone { max-width: 18rem; }
+  .shot-phone { max-width: 18rem; justify-self: center; }
 }
 
 @media (forced-colors: active) {
