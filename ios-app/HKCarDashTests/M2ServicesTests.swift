@@ -519,7 +519,8 @@ final class M2ServicesTests: XCTestCase {
             membershipResolver: { _, _, _, _ in officialMembership },
             cacheDefaults: defaults)
 
-        let first = try XCTUnwrap(await svc.fetchAndCache(params: params, stopSeq: 3, now: now))
+        let firstResult = await svc.fetchAndCache(params: params, stopSeq: 3, now: now)
+        let first = try XCTUnwrap(firstResult)
         XCTAssertEqual(first.minutes[0], 4)
         // Must NOT write a generic alias for a repeated stop.
         XCTAssertNil(TransitService.cachedETAs(params: params, stopSeq: nil, defaults: defaults))
@@ -577,7 +578,8 @@ final class M2ServicesTests: XCTestCase {
         // Attempt 2 (retry): directory lookup succeeds and proves .unique(seq: 13) -> recovers
         // renumbered ETA and writes both seq 12 cache and generic alias for legacy callers.
         currentMembership = .unique(seq: 13)
-        let attempt2 = try XCTUnwrap(await svc.fetchAndCache(params: params, stopSeq: 12, now: now))
+        let attempt2Result = await svc.fetchAndCache(params: params, stopSeq: 12, now: now)
+        let attempt2 = try XCTUnwrap(attempt2Result)
         XCTAssertEqual(lookupCount, 2)
         XCTAssertEqual(attempt2.minutes[0], 6)
         XCTAssertEqual(TransitService.cachedETAs(params: params, stopSeq: 12, defaults: defaults)?.etas.minutes[0], 6)
@@ -585,7 +587,8 @@ final class M2ServicesTests: XCTestCase {
 
         // Genuine empty status: safe when proven .unique, rejected when .unknown or .repeated.
         currentPayload = emptyETAJSON
-        let safeEmpty = try XCTUnwrap(await svc.fetchAndCache(params: params, stopSeq: 12, now: now.addingTimeInterval(300)))
+        let safeEmptyResult = await svc.fetchAndCache(params: params, stopSeq: 12, now: now.addingTimeInterval(300))
+        let safeEmpty = try XCTUnwrap(safeEmptyResult)
         XCTAssertEqual(safeEmpty.minutes[0], DashProtocol.etaNA)
         XCTAssertNil(
             TransitService.parseBusETA(emptyETAJSON, dir: "O", serviceType: "1", seq: 12, stopMembership: .unknown, now: now)
