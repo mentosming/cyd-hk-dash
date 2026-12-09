@@ -45,6 +45,7 @@ import com.kmai.hkcardash.domain.ComputedArrival
 import com.kmai.hkcardash.domain.EtaStatus
 import com.kmai.hkcardash.domain.EvaluatedEta
 import com.kmai.hkcardash.domain.HkTimeFormat
+import com.kmai.hkcardash.ui.alerts.BusAlertBellChip
 import com.kmai.hkcardash.ui.components.DoubleDeckerBusArt
 import com.kmai.hkcardash.ui.theme.HkPalette
 import com.kmai.hkcardash.ui.theme.YaugakDisplayFontFamily
@@ -55,6 +56,7 @@ fun TodayScreen(
     onRefresh: () -> Unit,
     onOpenPicker: () -> Unit,
     onOpenStopOnMap: () -> Unit,
+    onOpenAlert: () -> Unit,
     onToggleDemo: () -> Unit,
     onExitDemo: () -> Unit,
     onDismissPicker: () -> Unit,
@@ -103,6 +105,7 @@ fun TodayScreen(
                 },
                 onPickStop = onOpenPicker,
                 onOpenStopOnMap = onOpenStopOnMap,
+                onOpenAlert = onOpenAlert,
                 onRefresh = onRefresh,
             )
 
@@ -291,6 +294,7 @@ private fun HeroKmbBusCard(
     onCardClick: () -> Unit,
     onPickStop: () -> Unit,
     onOpenStopOnMap: () -> Unit,
+    onOpenAlert: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     val selection = state.activeSelection
@@ -475,8 +479,14 @@ private fun HeroKmbBusCard(
                 }
             }
 
-            // Station task controls bar (no placeholder bell before stage B)
+            // Station task controls bar (Stage B: includes native one-shot alert bell)
             if (selection != null) {
+                val canAlert = !state.isDemoMode && !selection.stopId.startsWith("DEMO_")
+                val existingAlert = if (canAlert) {
+                    state.alertsByTargetKey[selection.selectionKey]
+                } else {
+                    null
+                }
                 HorizontalDivider(thickness = 1.dp, color = HkPalette.DarkInk.copy(alpha = 0.2f))
                 Row(
                     modifier = Modifier
@@ -490,11 +500,11 @@ private fun HeroKmbBusCard(
                         shape = RoundedCornerShape(10.dp),
                         color = HkPalette.DarkInk,
                         modifier = Modifier
-                            .weight(1.2f)
+                            .weight(1.1f)
                             .clickable(onClick = onOpenStopOnMap),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -504,7 +514,7 @@ private fun HeroKmbBusCard(
                                 tint = Color.White,
                                 modifier = Modifier.size(15.dp),
                             )
-                            Spacer(Modifier.width(5.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 text = "地圖睇站",
                                 color = Color.White,
@@ -514,16 +524,25 @@ private fun HeroKmbBusCard(
                         }
                     }
 
+                    if (canAlert) {
+                        BusAlertBellChip(
+                            record = existingAlert,
+                            nowEpochMillis = state.nowEpochMillis,
+                            onClick = onOpenAlert,
+                            modifier = Modifier.weight(1.05f),
+                        )
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = HkPalette.CardCream,
                         border = BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.35f)),
                         modifier = Modifier
-                            .weight(0.9f)
+                            .weight(0.75f)
                             .clickable(onClick = onPickStop),
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -540,11 +559,11 @@ private fun HeroKmbBusCard(
                         color = HkPalette.CardCream,
                         border = BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.35f)),
                         modifier = Modifier
-                            .weight(0.9f)
+                            .weight(0.75f)
                             .clickable(enabled = !state.isRefreshing, onClick = onRefresh),
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(

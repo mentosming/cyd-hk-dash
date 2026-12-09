@@ -54,4 +54,32 @@ class KmbDeepLinkTest {
         assertNull(KmbDeepLink.parse("hkcardash://settings/kmb"))
         assertNull(KmbDeepLink.parse(""))
     }
+
+    @Test
+    fun buildsAndParsesMapAlertDeepLinkWithExpiry() {
+        val alertId = "11111111-2222-4333-8444-555555555555"
+        val expiresAt = 1_800_000_000_000L
+        val uri = KmbDeepLink.buildMapAlertUriString(
+            route = "1a",
+            bound = "i",
+            serviceType = 1,
+            stopId = "b3e60ee895dbbf06",
+            stopSequence = 7,
+            alertId = alertId,
+            expiresAtEpochMillis = expiresAt,
+        )
+        val parsed = KmbDeepLink.parse(uri)
+        assertNotNull(parsed)
+        assertEquals(KmbDeepLink.Destination.MAP, parsed!!.destination)
+        assertEquals("1A", parsed.route)
+        assertEquals("I", parsed.bound)
+        assertEquals("1", parsed.serviceType)
+        assertEquals("B3E60EE895DBBF06", parsed.stopId)
+        assertEquals(7, parsed.stopSequence)
+        assertEquals(alertId, parsed.alertId)
+        assertEquals(expiresAt, parsed.expiresAtEpochMillis)
+        assertFalse(parsed.isExpiredAlert(expiresAt - 1_000L))
+        assertTrue(parsed.isExpiredAlert(expiresAt))
+        assertTrue(parsed.isExpiredAlert(expiresAt + 1_000L))
+    }
 }

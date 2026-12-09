@@ -3,4 +3,6 @@
     <string name="app_name">香港有格</string>
     <string name="widget_kmb_label">香港有格 九巴到站</string>
     <string name="widget_kmb_description">顯示已選九巴車站的實時快取到站時間、最後更新及過期狀態，點按即可開啟更新。</string>
+    <string name="bus_alert_channel_name">九巴到站提醒</string>
+    <string name="bus_alert_channel_description">香港有格單次巴士到站推送提醒，只提醒下一班實時班次。</string>
 </resources>

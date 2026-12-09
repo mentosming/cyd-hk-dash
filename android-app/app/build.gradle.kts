@@ -1,4 +1,25 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun buildConfigOption(key: String, altKey: String? = null): String {
+    val raw = providers.gradleProperty(key).orNull
+        ?: altKey?.let { providers.gradleProperty(it).orNull }
+        ?: localProperties.getProperty(key)
+        ?: altKey?.let { localProperties.getProperty(it) }
+        ?: providers.environmentVariable(key).orNull
+        ?: ""
+    val escaped = raw.trim()
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+    return "\"$escaped\""
+}
 
 plugins {
     alias(libs.plugins.android.application)
@@ -18,6 +39,12 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "BUS_ALERTS_BASE_URL", buildConfigOption("BUS_ALERTS_BASE_URL", "busAlertsBaseUrl"))
+        buildConfigField("String", "FIREBASE_PROJECT_ID", buildConfigOption("FIREBASE_PROJECT_ID", "firebaseProjectId"))
+        buildConfigField("String", "FIREBASE_SENDER_ID", buildConfigOption("FIREBASE_SENDER_ID", "firebaseSenderId"))
+        buildConfigField("String", "FIREBASE_APP_ID", buildConfigOption("FIREBASE_APP_ID", "firebaseAppId"))
+        buildConfigField("String", "FIREBASE_API_KEY", buildConfigOption("FIREBASE_API_KEY", "firebaseApiKey"))
     }
 
     buildTypes {
@@ -75,6 +102,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.maplibre.android)
+    implementation(libs.firebase.messaging)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

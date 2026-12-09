@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kmai.hkcardash.alerts.BusAlertRecord
 import com.kmai.hkcardash.data.kmb.KmbRouteOption
 import com.kmai.hkcardash.data.kmb.KmbRouteStop
 import com.kmai.hkcardash.data.kmb.KmbSelection
@@ -60,6 +61,8 @@ import com.kmai.hkcardash.domain.EtaStatus
 import com.kmai.hkcardash.domain.EvaluatedEta
 import com.kmai.hkcardash.domain.HkGeo
 import com.kmai.hkcardash.domain.HkTimeFormat
+import com.kmai.hkcardash.ui.alerts.BusAlertBellChip
+import com.kmai.hkcardash.ui.alerts.BusAlertBellIconButton
 import com.kmai.hkcardash.ui.theme.HkPalette
 import com.kmai.hkcardash.ui.theme.YaugakDisplayFontFamily
 import com.kmai.hkcardash.ui.today.BusMapUiState
@@ -70,6 +73,7 @@ private val MAP_QUICK_ROUTES = listOf("1A", "6", "968", "270A", "296D", "74X")
 fun BusMapScreen(
     mapState: BusMapUiState,
     persistedSelection: KmbSelection?,
+    alertsByTargetKey: Map<String, BusAlertRecord>,
     nowEpochMillis: Long,
     onSearchQueryChange: (String) -> Unit,
     onRetryDirectory: () -> Unit,
@@ -83,6 +87,8 @@ fun BusMapScreen(
     onClearInspectedRoute: () -> Unit,
     onPinStopRouteToToday: (KmbStopRouteEta, KmbStopInfo) -> Unit,
     onPinRouteStopToToday: (KmbRouteOption, KmbRouteStop) -> Unit,
+    onOpenStopRouteAlert: (KmbStopRouteEta, KmbStopInfo) -> Unit,
+    onOpenRouteStopAlert: (KmbRouteOption, KmbRouteStop) -> Unit,
     onGoToTodayTab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -114,6 +120,7 @@ fun BusMapScreen(
                 BusMapBoardPane(
                     mapState = mapState,
                     persistedSelection = persistedSelection,
+                    alertsByTargetKey = alertsByTargetKey,
                     nowEpochMillis = nowEpochMillis,
                     onRetryDirectory = onRetryDirectory,
                     onSelectStopId = onSelectStopId,
@@ -124,6 +131,8 @@ fun BusMapScreen(
                     onClearInspectedRoute = onClearInspectedRoute,
                     onPinStopRouteToToday = onPinStopRouteToToday,
                     onPinRouteStopToToday = onPinRouteStopToToday,
+                    onOpenStopRouteAlert = onOpenStopRouteAlert,
+                    onOpenRouteStopAlert = onOpenRouteStopAlert,
                     onGoToTodayTab = onGoToTodayTab,
                     modifier = Modifier
                         .weight(1f)
@@ -150,6 +159,7 @@ fun BusMapScreen(
                 BusMapBoardPane(
                     mapState = mapState,
                     persistedSelection = persistedSelection,
+                    alertsByTargetKey = alertsByTargetKey,
                     nowEpochMillis = nowEpochMillis,
                     onRetryDirectory = onRetryDirectory,
                     onSelectStopId = onSelectStopId,
@@ -160,6 +170,8 @@ fun BusMapScreen(
                     onClearInspectedRoute = onClearInspectedRoute,
                     onPinStopRouteToToday = onPinStopRouteToToday,
                     onPinRouteStopToToday = onPinRouteStopToToday,
+                    onOpenStopRouteAlert = onOpenStopRouteAlert,
+                    onOpenRouteStopAlert = onOpenRouteStopAlert,
                     onGoToTodayTab = onGoToTodayTab,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -325,6 +337,7 @@ private fun BusMapCanvasPane(
 private fun BusMapBoardPane(
     mapState: BusMapUiState,
     persistedSelection: KmbSelection?,
+    alertsByTargetKey: Map<String, BusAlertRecord>,
     nowEpochMillis: Long,
     onRetryDirectory: () -> Unit,
     onSelectStopId: (String) -> Unit,
@@ -335,6 +348,8 @@ private fun BusMapBoardPane(
     onClearInspectedRoute: () -> Unit,
     onPinStopRouteToToday: (KmbStopRouteEta, KmbStopInfo) -> Unit,
     onPinRouteStopToToday: (KmbRouteOption, KmbRouteStop) -> Unit,
+    onOpenStopRouteAlert: (KmbStopRouteEta, KmbStopInfo) -> Unit,
+    onOpenRouteStopAlert: (KmbRouteOption, KmbRouteStop) -> Unit,
     onGoToTodayTab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -586,11 +601,14 @@ private fun BusMapBoardPane(
                         )
                         val candidateKey = stopRoute.toSelection(stop.nameTc, stop.nameEn).selectionKey
                         val isPinnedToToday = persistedSelection?.selectionKey == candidateKey
+                        val alertRecord = alertsByTargetKey[candidateKey]
 
                         StopRouteEtaCard(
                             stopRoute = stopRoute,
                             evaluated = evaluated,
                             isPinnedToToday = isPinnedToToday,
+                            alertRecord = alertRecord,
+                            nowEpochMillis = nowEpochMillis,
                             onInspectRoute = {
                                 onInspectRoute(
                                     stopRoute.route,
@@ -598,6 +616,7 @@ private fun BusMapBoardPane(
                                     stopRoute.serviceType,
                                 )
                             },
+                            onOpenAlert = { onOpenStopRouteAlert(stopRoute, stop) },
                             onPinToToday = { onPinStopRouteToToday(stopRoute, stop) },
                         )
                     }
@@ -749,7 +768,14 @@ private fun BusMapBoardPane(
                                         )
                                     }
                                     if (activeDir != null) {
+                                        val rowTargetKey = "kmb:${activeDir.route.uppercase()}:${activeDir.normalizedBound}:${activeDir.serviceType}:${rStop.stopId.uppercase()}"
                                         Spacer(Modifier.width(8.dp))
+                                        BusAlertBellIconButton(
+                                            record = alertsByTargetKey[rowTargetKey],
+                                            nowEpochMillis = nowEpochMillis,
+                                            onClick = { onOpenRouteStopAlert(activeDir, rStop) },
+                                        )
+                                        Spacer(Modifier.width(6.dp))
                                         PinToTodayChip(
                                             isPinned = isPinned,
                                             onClick = { onPinRouteStopToToday(activeDir, rStop) },
@@ -919,7 +945,10 @@ private fun StopRouteEtaCard(
     stopRoute: KmbStopRouteEta,
     evaluated: EvaluatedEta,
     isPinnedToToday: Boolean,
+    alertRecord: BusAlertRecord?,
+    nowEpochMillis: Long,
     onInspectRoute: () -> Unit,
+    onOpenAlert: () -> Unit,
     onPinToToday: () -> Unit,
 ) {
     Surface(
@@ -1034,10 +1063,10 @@ private fun StopRouteEtaCard(
             ) {
                 OutlinedButton(
                     onClick = onInspectRoute,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(0.95f),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.4f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 ) {
                     Text(
                         text = "沿線車站",
@@ -1046,14 +1075,20 @@ private fun StopRouteEtaCard(
                         color = HkPalette.DarkInk,
                     )
                 }
+                BusAlertBellChip(
+                    record = alertRecord,
+                    nowEpochMillis = nowEpochMillis,
+                    onClick = onOpenAlert,
+                    modifier = Modifier.weight(0.95f),
+                )
                 Button(
                     onClick = onPinToToday,
-                    modifier = Modifier.weight(1.1f),
+                    modifier = Modifier.weight(1.05f),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isPinnedToToday) HkPalette.LiveJade else HkPalette.DarkInk,
                     ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 ) {
                     Icon(
                         imageVector = if (isPinnedToToday) Icons.Default.Check else Icons.Default.Add,
