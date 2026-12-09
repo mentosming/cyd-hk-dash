@@ -25,7 +25,7 @@ pio run -e cyd -t upload --upload-port $(ls /dev/cu.usbserial-* | head -1)
 cd ios-app && xcodegen generate
 xcodebuild -project HKCarDash.xcodeproj -scheme HKCarDash -destination 'id=<sim-id>' test      # 16 tests
 xcodebuild -project HKCarDash.xcodeproj -scheme HKCarDash -destination 'generic/platform=iOS' -allowProvisioningUpdates build
-# 裝真機（team A7YC2GSU54）
+# 裝真機（team NJSNSAHUSJ）
 APP=$(ls -td ~/Library/Developer/Xcode/DerivedData/HKCarDash-*/Build/Products/Debug-iphoneos/HKCarDash.app | head -1)
 xcrun devicectl device install app --device <iphone-udid> "$APP"
 
@@ -68,7 +68,7 @@ uv run --with bleak --with requests python tools/ble_sim.py [--fake] [--token <h
 
 三個 target：`HKCarDash`（app）、`HKCarDashWidgets`（WidgetKit extension）、`HKCarDashTests`。
 `Shared/` 入面嘅檔**同時屬於 app 同 widget 兩個 target** —— 加新 shared 檔記住放 `Shared/`，唔好複製。
-Widget 讀寫 **App Group**（`group.com.kmai.hkcardash`）：`Shared/AppGroup.swift` 係 UserDefaults 入口，
+Widget 讀寫 **App Group**（`group.com.quintonworldproject.hkyaugak`）：`Shared/AppGroup.swift` 係 UserDefaults 入口，
 `HolidayService`/`FuelPriceService`/`SlotConfig`/journey cache 全部走呢度，widget 先讀到 app 攞返嚟嘅數據。
 
 - `LiveDataStore` = 唯一 fetch 路徑（journey + fuel），Dashboard 同 BLE push 共用，順手寫 widget cache

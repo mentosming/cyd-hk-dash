@@ -4,7 +4,7 @@
 import Foundation
 
 enum AppGroup {
-    static let id = "group.com.kmai.hkcardash"
+    static let id = "group.com.quintonworldproject.hkyaugak"
 
     /// Falls back to .standard in unit tests / previews where the group is absent.
     static let defaults: UserDefaults = UserDefaults(suiteName: id) ?? .standard
