@@ -1,0 +1,16 @@
+{
+  "name": "hk-yaugak-bus-alerts",
+  "version": "1.0.0",
+  "description": "One-shot KMB bus arrival alert service for 香港有格 (Phase B)",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}
