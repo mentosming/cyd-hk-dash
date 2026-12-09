@@ -92,6 +92,7 @@ class BusAlertRepository(
     suspend fun armAlert(
         target: BusAlertTarget,
         leadMinutes: Int,
+        notifyWindow: BusAlertNotifyWindow? = null,
     ): BusAlertActionResult = mutex.withLock {
         ensureHydratedLocked()
         val client = apiClient
@@ -105,6 +106,12 @@ class BusAlertRepository(
         }
         val normalizedLead = BusAlertCanonical.normalizeLeadMinutes(leadMinutes)
             ?: return@withLock BusAlertActionResult.Error("提醒時間必須為 3、5 或 10 分鐘。")
+        if (notifyWindow != null) {
+            val windowError = notifyWindow.validationError(clock.millis())
+            if (windowError != null) {
+                return@withLock BusAlertActionResult.Error(windowError)
+            }
+        }
 
         val credentials = withStorageIo { storage.getOrCreateCredentials() }
         pruneForeignPendingAttemptsLocked(credentials.installId)
@@ -132,7 +139,8 @@ class BusAlertRepository(
         if (existing != null && effectiveExisting == BusAlertState.ARMED) {
             return@withLock if (
                 existing.leadMinutes == normalizedLead &&
-                existing.stopSequence == target.stopSequence
+                existing.stopSequence == target.stopSequence &&
+                existing.notifyWindow == notifyWindow
             ) {
                 BusAlertActionResult.Confirmed(existing)
             } else {
@@ -149,12 +157,15 @@ class BusAlertRepository(
         if (
             unresolved != null &&
             unresolved.installId == credentials.installId &&
-            (unresolved.leadMinutes != normalizedLead || unresolved.stopSequence != target.stopSequence)
+            !unresolved.sameArmIdentity(normalizedLead, target.stopSequence, notifyWindow)
         ) {
             when (val getRes = client.getAlert(credentials, unresolved.alertId)) {
                 is BusAlertsApiResult.Success -> {
-                    removePendingAttemptLocked(target.targetKey)
                     val serverRecord = getRes.value
+                    if (!matchesPendingResponse(unresolved, serverRecord)) {
+                        return@withLock rejectUnexpectedResponseLocked(client, credentials, unresolved, serverRecord)
+                    }
+                    removePendingAttemptLocked(target.targetKey)
                     persistAlertLocked(serverRecord)
                     val eff = serverRecord.effectiveState(clock.millis())
                     if (eff == BusAlertState.ARMED) {
@@ -209,13 +220,28 @@ class BusAlertRepository(
             installId = credentials.installId,
             leadMinutes = normalizedLead,
             stopSequence = target.stopSequence,
+            notifyWindow = notifyWindow,
             existingRecord = existing,
         )
 
-        when (val response = client.upsertAlert(credentials, attempt.alertId, target, normalizedLead)) {
+        val response = if (notifyWindow == null) {
+            client.upsertAlert(credentials, attempt.alertId, target, normalizedLead)
+        } else {
+            client.upsertScheduledAlert(
+                credentials,
+                attempt.alertId,
+                target,
+                normalizedLead,
+                notifyWindow,
+            )
+        }
+        when (response) {
             is BusAlertsApiResult.Success -> {
-                removePendingAttemptLocked(target.targetKey)
                 val record = response.value
+                if (!matchesPendingResponse(attempt, record)) {
+                    return@withLock rejectUnexpectedResponseLocked(client, credentials, attempt, record)
+                }
+                removePendingAttemptLocked(target.targetKey)
                 persistAlertLocked(record)
                 val effective = record.effectiveState(clock.millis())
                 if (record.state == BusAlertState.ARMED && effective == BusAlertState.ARMED) {
@@ -507,6 +533,8 @@ class BusAlertRepository(
                     serviceType = payload.serviceType,
                     stopSequence = payload.stopSequence ?: matchingPending.stopSequence,
                     leadMinutes = matchingPending.leadMinutes,
+                    notifyFromIso = matchingPending.notifyFromIso,
+                    notifyUntilIso = matchingPending.notifyUntilIso,
                 )
             )
         }
@@ -529,9 +557,14 @@ class BusAlertRepository(
         attempt: PendingArmAttempt,
     ): BusAlertRecord? = when (val response = client.getAlert(credentials, attempt.alertId)) {
         is BusAlertsApiResult.Success -> {
-            removePendingAttemptLocked(attempt.targetKey)
-            persistAlertLocked(response.value)
-            response.value
+            if (matchesPendingResponse(attempt, response.value)) {
+                removePendingAttemptLocked(attempt.targetKey)
+                persistAlertLocked(response.value)
+                response.value
+            } else {
+                rejectUnexpectedResponseLocked(client, credentials, attempt, response.value)
+                null
+            }
         }
         is BusAlertsApiResult.NotFound -> {
             removePendingAttemptLocked(attempt.targetKey)
@@ -542,6 +575,35 @@ class BusAlertRepository(
             null
         }
         else -> null
+    }
+
+    private fun matchesPendingResponse(attempt: PendingArmAttempt, record: BusAlertRecord): Boolean =
+        record.id == attempt.alertId && record.targetKey == attempt.targetKey &&
+            (attempt.stopSequence == null || record.stopSequence == attempt.stopSequence) &&
+            record.leadMinutes == attempt.leadMinutes && record.notifyWindow == attempt.notifyWindow
+
+    /** Do not adopt an alert that the server armed with different settings. */
+    private suspend fun rejectUnexpectedResponseLocked(
+        client: BusAlertsApiClient,
+        credentials: InstallationCredentials,
+        attempt: PendingArmAttempt,
+        record: BusAlertRecord,
+    ): BusAlertActionResult.Error {
+        if (record.id == attempt.alertId && record.targetKey == attempt.targetKey) {
+            if (record.state.isTerminal) {
+                removePendingAttemptLocked(attempt.targetKey)
+                return BusAlertActionResult.Error("伺服器回傳嘅提醒設定唔一致，嗰次提醒已結束，請重新設定。")
+            }
+            val cancelled = client.cancelAlert(credentials, attempt.alertId)
+            if (cancelled is BusAlertsApiResult.NotFound ||
+                cancelled is BusAlertsApiResult.Success &&
+                (cancelled.statusCode == 204 || cancelled.value?.state == BusAlertState.CANCELLED)
+            ) {
+                removePendingAttemptLocked(attempt.targetKey)
+                return BusAlertActionResult.Error("伺服器回傳嘅提醒設定唔一致，已清除嗰次設定，請重試。")
+            }
+        }
+        return BusAlertActionResult.Error("伺服器未能確認提醒設定，請重新檢查或重試。")
     }
 
     private suspend fun reconcileRecordLocked(
@@ -569,6 +631,8 @@ class BusAlertRepository(
         return when (val response = client.getAlert(credentials, local.id)) {
             is BusAlertsApiResult.Success -> {
                 val serverRecord = response.value
+                if (serverRecord.id != local.id || serverRecord.targetKey != targetKey ||
+                    serverRecord.notifyWindow != local.notifyWindow) return local
                 persistAlertLocked(serverRecord)
                 if (serverRecord.state == BusAlertState.SENDING) {
                     recordSendingPollAttempt(
@@ -698,24 +762,27 @@ class BusAlertRepository(
         installId: String,
         leadMinutes: Int,
         stopSequence: Int?,
+        notifyWindow: BusAlertNotifyWindow?,
         existingRecord: BusAlertRecord?,
     ): PendingArmAttempt {
         val current = pendingAttempts[targetKey]
         if (
             current != null &&
             current.installId == installId &&
-            current.leadMinutes == leadMinutes &&
-            current.stopSequence == stopSequence &&
+            current.sameArmIdentity(leadMinutes, stopSequence, notifyWindow) &&
             (existingRecord == null || existingRecord.id != current.alertId || !existingRecord.state.isTerminal)
         ) {
             return current
         }
+        val (fromIso, untilIso) = notifyWindow?.toWireIso() ?: (null to null)
         val fresh = PendingArmAttempt(
             targetKey = targetKey,
             installId = installId,
             alertId = uuidGenerator(),
             leadMinutes = leadMinutes,
             stopSequence = stopSequence,
+            notifyFromIso = fromIso,
+            notifyUntilIso = untilIso,
         )
         pendingAttempts[targetKey] = fresh
         persistPendingAttemptsLocked()

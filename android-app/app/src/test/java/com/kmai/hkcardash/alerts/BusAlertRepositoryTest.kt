@@ -791,4 +791,115 @@ class BusAlertRepositoryTest {
         )
         assertEquals(BusAlertState.EXPIRED, record.effectiveState(fixedClock.millis()))
     }
+
+    @Test
+    fun scheduledRetryReusesAlertIdAndDoesNotCallImmediateEndpoint() = runTest {
+        val window = BusAlertNotifyWindow(
+            notifyFromEpochMillis = Instant.parse("2026-12-09T02:00:00Z").toEpochMilli(),
+            notifyUntilEpochMillis = Instant.parse("2026-12-09T02:30:00Z").toEpochMilli(),
+        )
+        val urls = mutableListOf<String>()
+        var attempts = 0
+        var cancellationAttempts = 0
+        val transport = object : BusAlertsHttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                bearerSecret: String,
+                jsonBody: String?,
+            ): BusAlertsHttpResponse {
+                if (method == "DELETE") {
+                    cancellationAttempts++
+                    return BusAlertsHttpResponse(503, """{"error":"upstream_unavailable"}""")
+                }
+                if (url.contains("/scheduled-alerts/") || url.contains("/alerts/")) {
+                    urls.add(url)
+                    attempts++
+                    if (attempts == 1) {
+                        return BusAlertsHttpResponse(503, """{"error":"upstream_unavailable"}""")
+                    }
+                    val alertId = url.substringAfterLast('/')
+                    if (attempts == 2) {
+                        return BusAlertsHttpResponse(201, alertJson(alertId, "armed"))
+                    }
+                    return BusAlertsHttpResponse(
+                        201,
+                        alertJson(alertId, "armed", expiresAt = "2026-12-09T02:30:00Z").replace(
+                            "\"leadMinutes\": 5",
+                            """
+                            "leadMinutes": 5,
+                            "notifyFrom": "2026-12-09T10:00:00+08:00",
+                            "notifyUntil": "2026-12-09T10:30:00+08:00"
+                            """.trimIndent(),
+                        ),
+                    )
+                }
+                return BusAlertsHttpResponse(200, """{"ok":true}""")
+            }
+        }
+        val uuids = ArrayDeque(listOf("11111111-2222-4333-8444-555555555555", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"))
+        val storage = InMemoryBusAlertStorage()
+        val repo = BusAlertRepository(
+            config = configured,
+            storage = storage,
+            tokenProvider = StubTokenProvider("fcm-token-1"),
+            apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+            clock = fixedClock,
+            uuidGenerator = { uuids.removeFirst() },
+        )
+        val first = repo.armAlert(sampleTarget, 5, window)
+        assertTrue(first is BusAlertActionResult.Error)
+        val pending = storage.pendingAttempts[sampleTarget.targetKey]
+        assertEquals("11111111-2222-4333-8444-555555555555", pending?.alertId)
+        assertEquals(window, BusAlertNotifyWindow.fromOptionalIso(pending?.notifyFromIso, pending?.notifyUntilIso))
+
+        val second = repo.armAlert(sampleTarget, 5, window)
+        assertTrue(second is BusAlertActionResult.Error)
+        assertEquals(1, cancellationAttempts)
+        assertEquals(pending?.alertId, storage.pendingAttempts[sampleTarget.targetKey]?.alertId)
+
+        val third = repo.armAlert(sampleTarget, 5, window)
+        assertTrue(third is BusAlertActionResult.Confirmed)
+        assertEquals(urls[0], urls[1])
+        assertEquals(urls[0], urls[2])
+        assertTrue(urls.all { it.contains("/scheduled-alerts/") })
+        assertTrue(urls.none { it.contains("/alerts/") && !it.contains("scheduled-alerts") })
+        assertEquals(window, (third as BusAlertActionResult.Confirmed).record.notifyWindow)
+
+        val legacyPending = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+            .decodeFromString<PendingArmAttempt>(
+                """
+                {"targetKey":"kmb:1A:O:1:B3E60EE895DBBF06","installId":"11111111-2222-4333-8444-555555555555","alertId":"11111111-2222-4333-8444-555555555555","leadMinutes":5}
+                """.trimIndent(),
+            )
+        assertNull(legacyPending.notifyFromIso)
+        assertTrue(legacyPending.sameArmIdentity(5, null, null))
+    }
+
+    @Test
+    fun nextHalfHourWindowIsHongKongAndFutureEnd() {
+        val now = java.time.ZonedDateTime.of(
+            2026, 12, 10, 7, 0, 0, 0, java.time.ZoneId.of("Asia/Hong_Kong"),
+        ).toInstant().toEpochMilli()
+        val window = BusAlertCanonical.nextHalfHourWindow(now)
+        val (fromIso, untilIso) = window.toWireIso()
+        assertEquals("2026-12-10T07:30:00+08:00", fromIso)
+        assertEquals("2026-12-10T08:00:00+08:00", untilIso)
+        assertNull(window.validationError(now))
+        val overnight = BusAlertNotifyWindow(
+            notifyFromEpochMillis = java.time.ZonedDateTime.of(
+                2026, 12, 10, 23, 40, 0, 0, java.time.ZoneId.of("Asia/Hong_Kong"),
+            ).toInstant().toEpochMilli(),
+            notifyUntilEpochMillis = java.time.ZonedDateTime.of(
+                2026, 12, 11, 0, 10, 0, 0, java.time.ZoneId.of("Asia/Hong_Kong"),
+            ).toInstant().toEpochMilli(),
+        )
+        assertNull(overnight.validationError(now))
+        assertTrue(overnight.summaryTc().contains("12月11日"))
+        val reversed = overnight.copy(
+            notifyFromEpochMillis = overnight.notifyUntilEpochMillis,
+            notifyUntilEpochMillis = overnight.notifyFromEpochMillis,
+        )
+        assertTrue(reversed.validationError(now)!!.contains("結束時間"))
+    }
 }

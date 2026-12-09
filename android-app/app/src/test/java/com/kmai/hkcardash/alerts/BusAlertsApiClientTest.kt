@@ -213,4 +213,114 @@ class BusAlertsApiClientTest {
         assertTrue(res404 is BusAlertsApiResult.NotFound)
         assertNull(client404.parseAlertRecord("not-json"))
     }
+
+    @Test
+    fun scheduledPutUsesDedicatedPathAndKeepsAbsentWindowFieldsOptional() = runTest {
+        val creds = InstallationCredentials.generate()
+        val alertId = "11111111-2222-4333-8444-555555555555"
+        val immediateUrls = mutableListOf<String>()
+        val transport = FakeTransport { req ->
+            if (req.url.contains("/alerts/") && !req.url.contains("/scheduled-alerts/")) {
+                immediateUrls.add(req.url)
+            }
+            if (req.method == "PUT" && req.url.endsWith("/scheduled-alerts/$alertId")) {
+                BusAlertsHttpResponse(
+                    201,
+                    """
+                    {
+                      "id": "$alertId",
+                      "state": "armed",
+                      "expiresAt": "2026-12-10T07:30:00+08:00",
+                      "stopId": "B3E60EE895DBBF06",
+                      "route": "1A",
+                      "direction": "O",
+                      "serviceType": 1,
+                      "stopSequence": 4,
+                      "leadMinutes": 10,
+                      "notifyFrom": "2026-12-10T07:00:00+08:00",
+                      "notifyUntil": "2026-12-10T07:30:00+08:00"
+                    }
+                    """.trimIndent(),
+                )
+            } else {
+                BusAlertsHttpResponse(404, "")
+            }
+        }
+        val client = BusAlertsApiClient("https://alerts.example.test", transport)
+        val window = BusAlertNotifyWindow(
+            notifyFromEpochMillis = java.time.ZonedDateTime.of(
+                2026, 12, 10, 7, 0, 0, 0, java.time.ZoneId.of("Asia/Hong_Kong"),
+            ).toInstant().toEpochMilli(),
+            notifyUntilEpochMillis = java.time.ZonedDateTime.of(
+                2026, 12, 10, 7, 30, 0, 0, java.time.ZoneId.of("Asia/Hong_Kong"),
+            ).toInstant().toEpochMilli(),
+        )
+        val target = BusAlertTarget(
+            route = "1A",
+            direction = "O",
+            serviceType = 1,
+            stopId = "B3E60EE895DBBF06",
+            stopSequence = 4,
+            stopNameTc = "旺角奶路臣街",
+        )
+        val result = client.upsertScheduledAlert(creds, alertId, target, 10, window)
+        assertTrue(result is BusAlertsApiResult.Success)
+        val record = (result as BusAlertsApiResult.Success).value
+        assertEquals("2026-12-10T07:30:00+08:00", record.expiresAtIso)
+        assertEquals(record.notifyUntilIso, record.expiresAtIso)
+        assertEquals(window, record.notifyWindow)
+        val body = transport.requests.single().jsonBody!!
+        assertTrue(body.contains("\"notifyFrom\":\"2026-12-10T07:00:00+08:00\""))
+        assertTrue(body.contains("\"notifyUntil\":\"2026-12-10T07:30:00+08:00\""))
+        assertTrue(body.contains("\"leadMinutes\":10"))
+        assertTrue(transport.requests.single().url.contains("/scheduled-alerts/$alertId"))
+        assertEquals(0, immediateUrls.size)
+
+        val legacy = client.parseAlertRecord(
+            """
+            {
+              "id": "$alertId",
+              "state": "armed",
+              "expiresAt": "2026-12-09T02:20:00Z",
+              "stopId": "B3E60EE895DBBF06",
+              "route": "1A",
+              "direction": "O",
+              "serviceType": 1,
+              "leadMinutes": 5
+            }
+            """.trimIndent(),
+        )
+        assertEquals(5, legacy?.leadMinutes)
+        assertNull(legacy?.notifyFromIso)
+        assertNull(legacy?.notifyUntilIso)
+        assertNull(legacy?.notifyWindow)
+    }
+
+    @Test
+    fun unsupportedScheduledRouteDoesNotFallBackToImmediatePut() = runTest {
+        val creds = InstallationCredentials.generate()
+        val alertId = "11111111-2222-4333-8444-555555555555"
+        val transport = FakeTransport { BusAlertsHttpResponse(404, """{"error":"not_found"}""") }
+        val client = BusAlertsApiClient("https://alerts.example.test", transport)
+        val window = BusAlertNotifyWindow(
+            notifyFromEpochMillis = 1_765_324_800_000L,
+            notifyUntilEpochMillis = 1_765_326_600_000L,
+        )
+        val target = BusAlertTarget(
+            route = "1A",
+            direction = "O",
+            serviceType = 1,
+            stopId = "B3E60EE895DBBF06",
+            stopNameTc = "旺角",
+        )
+        val result = client.upsertScheduledAlert(creds, alertId, target, 5, window)
+        assertTrue(result is BusAlertsApiResult.NotFound)
+        assertEquals(
+            "伺服器尚未支援指定時段提醒，未有改為即時提醒。",
+            (result as BusAlertsApiResult.NotFound).message,
+        )
+        assertEquals(1, transport.requests.size)
+        assertTrue(transport.requests.single().url.contains("/scheduled-alerts/"))
+        assertTrue(transport.requests.single().jsonBody!!.contains("\"leadMinutes\":5"))
+    }
 }
