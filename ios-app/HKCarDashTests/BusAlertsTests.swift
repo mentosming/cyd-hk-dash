@@ -927,4 +927,136 @@ final class BusAlertsTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
     }
+
+    // MARK: 11. Retried Uncertain Pending Arm Preserves Pending Identity on 429 / 409
+
+    func testRetryPendingArm429PreservesPersistedPendingUntilRecheckAdoptsArmed() async throws {
+        let storage = InMemorySecretStorage()
+        let transport1 = MockHTTPTransport()
+        let push1 = MockPushSystem()
+        push1.status = .authorized
+        let manager1 = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport1,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push1,
+            defaults: testDefaults)
+        push1.onRegisterRemote = { [weak manager1] in
+            manager1?.didReceiveAPNsDeviceToken("11223344556677889900aabbccddeeff")
+        }
+
+        let target = sampleTarget()
+        // 1) First PUT installation -> 201, first PUT alert -> timeout (uncertain pending)
+        transport1.enqueue(status: 201, json: ["ok": true])
+        transport1.enqueueError(URLError(.timedOut))
+        await manager1.arm(target: target, leadMinutes: .five)
+
+        let pending = try XCTUnwrap(manager1.pendingArmAttempt(for: target))
+        XCTAssertEqual(pending.leadMinutes, .five)
+        XCTAssertFalse(manager1.isConfirmedArmed(for: target))
+
+        // 2) Retry same uncertain alertId -> 429 rateLimited must preserve pending & UI error
+        transport1.enqueue(status: 429, json: ["error": "rate_limited", "message": "Too many requests"])
+        await manager1.arm(target: target, leadMinutes: .five)
+
+        XCTAssertEqual(transport1.requests.count, 3)
+        XCTAssertEqual(transport1.requests[2].method, "PUT")
+        XCTAssertTrue(transport1.requests[2].url.hasSuffix("/alerts/\(pending.alertId)"))
+        XCTAssertEqual(manager1.pendingArmAttempt(for: target), pending)
+        XCTAssertNotNil(manager1.errorMessage(for: target))
+        XCTAssertFalse(manager1.isConfirmedArmed(for: target))
+
+        // 3) Pending survives relaunch and authoritative GET adopts armed record
+        let transport2 = MockHTTPTransport()
+        let push2 = MockPushSystem()
+        push2.status = .authorized
+        let manager2 = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport2,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push2,
+            defaults: testDefaults)
+        XCTAssertEqual(manager2.pendingArmAttempt(for: target), pending)
+
+        let expiresISO = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
+        transport2.enqueue(status: 200, json: [
+            "id": pending.alertId,
+            "state": "armed",
+            "expiresAt": expiresISO,
+            "stopId": sampleStopId,
+            "route": "1A",
+            "direction": "O",
+            "serviceType": 1,
+            "stopSequence": 12,
+            "leadMinutes": 5,
+        ])
+        await manager2.refreshAlert(for: target)
+
+        XCTAssertEqual(transport2.requests.count, 1)
+        XCTAssertEqual(transport2.requests[0].method, "GET")
+        XCTAssertTrue(transport2.requests[0].url.hasSuffix("/alerts/\(pending.alertId)"))
+        XCTAssertNil(manager2.pendingArmAttempt(for: target))
+        XCTAssertTrue(manager2.isConfirmedArmed(for: target))
+        XCTAssertEqual(manager2.record(for: target)?.id, pending.alertId)
+        XCTAssertEqual(manager2.record(for: target)?.leadMinutes, 5)
+        XCTAssertNil(manager2.errorMessage(for: target))
+    }
+
+    func testRetryPendingArm409PreservesPersistedPendingAndAllowsCancelOfExactPriorId() async throws {
+        let storage = InMemorySecretStorage()
+        let transport1 = MockHTTPTransport()
+        let push1 = MockPushSystem()
+        push1.status = .authorized
+        let manager1 = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport1,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push1,
+            defaults: testDefaults)
+        push1.onRegisterRemote = { [weak manager1] in
+            manager1?.didReceiveAPNsDeviceToken("ffeeddccbbaa99887766554433221100")
+        }
+
+        let target = sampleTarget()
+        // 1) First PUT installation -> 201, first PUT alert -> timeout (uncertain pending)
+        transport1.enqueue(status: 201, json: ["ok": true])
+        transport1.enqueueError(URLError(.timedOut))
+        await manager1.arm(target: target, leadMinutes: .five)
+
+        let pending = try XCTUnwrap(manager1.pendingArmAttempt(for: target))
+        XCTAssertEqual(pending.leadMinutes, .five)
+
+        // 2) Retry same uncertain alertId -> 409 conflict must preserve pending, keep UI error, and not invent state
+        transport1.enqueue(status: 409, json: ["state": "sending", "error": "conflict", "message": "Alert state conflict"])
+        await manager1.arm(target: target, leadMinutes: .five)
+
+        XCTAssertEqual(transport1.requests.count, 3)
+        XCTAssertEqual(transport1.requests[2].method, "PUT")
+        XCTAssertTrue(transport1.requests[2].url.hasSuffix("/alerts/\(pending.alertId)"))
+        XCTAssertEqual(manager1.pendingArmAttempt(for: target), pending)
+        XCTAssertNotNil(manager1.errorMessage(for: target))
+        XCTAssertNil(manager1.record(for: target))
+        XCTAssertFalse(manager1.isConfirmedArmed(for: target))
+
+        // 3) Pending survives relaunch and cancel targets the exact prior alertId
+        let transport2 = MockHTTPTransport()
+        let push2 = MockPushSystem()
+        push2.status = .authorized
+        let manager2 = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport2,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push2,
+            defaults: testDefaults)
+        XCTAssertEqual(manager2.pendingArmAttempt(for: target), pending)
+
+        transport2.enqueue(status: 200, json: ["state": "cancelled"])
+        await manager2.cancel(target: target)
+
+        XCTAssertEqual(transport2.requests.count, 1)
+        XCTAssertEqual(transport2.requests[0].method, "DELETE")
+        XCTAssertTrue(transport2.requests[0].url.hasSuffix("/alerts/\(pending.alertId)"))
+        XCTAssertNil(manager2.pendingArmAttempt(for: target))
+        XCTAssertNil(manager2.errorMessage(for: target))
+    }
 }

@@ -351,14 +351,20 @@ final class BusAlertManager: ObservableObject {
         // 5. Reconcile any unresolved pending attempt before generating a new alertId or changing lead,
         //    and persist the chosen (alertId, leadMinutes) BEFORE issuing PUT for crash safety.
         let alertId: String
+        let isRetryingPendingAttempt: Bool
         if let existingAttempt = pendingArmAttemptsByTargetKey[key] {
             if existingAttempt.leadMinutes == leadMinutes {
                 alertId = existingAttempt.alertId
+                isRetryingPendingAttempt = true
                 persistAlerts(installId: creds.installId)
             } else {
                 // Reconcile pending alertId via GET before creating a new id or changing lead.
                 do {
                     let serverRecord = try await client.getAlert(credentials: creds, alertId: existingAttempt.alertId)
+                    guard serverRecord.id.lowercased() == existingAttempt.alertId.lowercased() else {
+                        lastErrorByTargetKey[key] = BusAlertAPIError.invalidResponse.userMessage
+                        return
+                    }
                     pendingArmAttemptsByTargetKey.removeValue(forKey: key)
                     alertsByTargetKey[key] = serverRecord
                     bumpRevision(for: key)
@@ -375,6 +381,7 @@ final class BusAlertManager: ObservableObject {
                     bumpRevision(for: key)
                     persistAlerts(installId: creds.installId)
                     alertId = freshId
+                    isRetryingPendingAttempt = false
                 } catch BusAlertAPIError.notFound {
                     // Server confirmed pending alertId does not exist; clear pending without overwriting unrelated records.
                     pendingArmAttemptsByTargetKey.removeValue(forKey: key)
@@ -386,6 +393,7 @@ final class BusAlertManager: ObservableObject {
                     bumpRevision(for: key)
                     persistAlerts(installId: creds.installId)
                     alertId = freshId
+                    isRetryingPendingAttempt = false
                 } catch BusAlertAPIError.invalidCredentials {
                     handleLostCredentials(clearKeychain: true)
                     lastErrorByTargetKey[key] = BusAlertAPIError.invalidCredentials.userMessage
@@ -404,6 +412,7 @@ final class BusAlertManager: ObservableObject {
             bumpRevision(for: key)
             persistAlerts(installId: creds.installId)
             alertId = freshId
+            isRetryingPendingAttempt = false
         }
 
         // 6. PUT /v1/installations/{installId}/alerts/{alertId}
@@ -423,9 +432,17 @@ final class BusAlertManager: ObservableObject {
         } catch let err as BusAlertAPIError {
             if err == .invalidCredentials {
                 handleLostCredentials(clearKeychain: true)
+            } else if isRetryingPendingAttempt, Self.preservesPendingOnRetry(err) {
+                // Retrying a previously persisted uncertain alertId that receives 429/409 does not
+                // prove the prior PUT failed on the server: preserve pending identity & lead until
+                // an authoritative GET resolves it or the user cancels this exact alertId.
+                persistAlerts(installId: creds.installId)
             } else if err.isDefinitiveArmError {
                 pendingArmAttemptsByTargetKey.removeValue(forKey: key)
-                if case .conflict(let serverState, _) = err, let serverState, let existing = alertsByTargetKey[key] {
+                if case .conflict(let serverState, _) = err,
+                   let serverState,
+                   let existing = alertsByTargetKey[key],
+                   existing.id.lowercased() == alertId.lowercased() {
                     alertsByTargetKey[key] = replacingState(existing, with: serverState)
                 }
                 bumpRevision(for: key)
@@ -485,7 +502,8 @@ final class BusAlertManager: ObservableObject {
                 }
                 if let serverState, let existing, existing.id.lowercased() == alertId.lowercased() {
                     alertsByTargetKey[key] = replacingState(existing, with: serverState)
-                } else if let refreshed = try? await client.getAlert(credentials: creds, alertId: alertId) {
+                } else if let refreshed = try? await client.getAlert(credentials: creds, alertId: alertId),
+                          refreshed.id.lowercased() == alertId.lowercased() {
                     alertsByTargetKey[key] = refreshed
                 }
                 bumpRevision(for: key)
@@ -552,7 +570,8 @@ final class BusAlertManager: ObservableObject {
             // Discard stale GET if store reset, target mutated (cancel/sent/arm), or an action is now in flight.
             guard storeEpoch == startEpoch,
                   (targetRevision[key] ?? 0) == startRev,
-                  !inFlightTargetKeys.contains(key) else {
+                  !inFlightTargetKeys.contains(key),
+                  latest.id.lowercased() == alertIdToCheck.lowercased() else {
                 return
             }
             // Never regress an already-terminal local state for the same alert back to active.
@@ -667,6 +686,15 @@ final class BusAlertManager: ObservableObject {
         }
         guard isCurrentRegistration(installId: installId, tokenHex: tokenHex) else {
             throw CancellationError()
+        }
+    }
+
+    private static func preservesPendingOnRetry(_ error: BusAlertAPIError) -> Bool {
+        switch error {
+        case .rateLimited, .conflict:
+            return true
+        default:
+            return false
         }
     }
 
