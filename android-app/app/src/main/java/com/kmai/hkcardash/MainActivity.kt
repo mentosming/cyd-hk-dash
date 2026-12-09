@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.kmai.hkcardash.domain.KmbDeepLink
+import com.kmai.hkcardash.ui.alerts.BusAlertBottomSheet
 import com.kmai.hkcardash.ui.map.BusMapScreen
 import com.kmai.hkcardash.ui.theme.HkCarDashTheme
 import com.kmai.hkcardash.ui.theme.HkPalette
@@ -94,7 +95,7 @@ class MainActivity : ComponentActivity() {
 
     private fun dispatchDeepLinkIfPresent(intent: Intent?) {
         val rawUri = intent?.dataString ?: return
-        val payload = KmbDeepLink.parse(rawUri) ?: return
+        val payload = KmbDeepLink.parse(rawUri, nowEpochMillis = System.currentTimeMillis()) ?: return
         viewModel.handleDeepLink(payload)
     }
 }
@@ -235,6 +236,7 @@ private fun DestinationContent(
                 onRefresh = viewModel::refreshNow,
                 onOpenPicker = viewModel::openPicker,
                 onOpenStopOnMap = viewModel::openStopOnMapFromToday,
+                onOpenAlert = viewModel::openAlertSheetForToday,
                 onToggleDemo = viewModel::toggleDemoMode,
                 onExitDemo = viewModel::exitDemoMode,
                 onDismissPicker = viewModel::closePicker,
@@ -253,6 +255,7 @@ private fun DestinationContent(
             BusMapScreen(
                 mapState = state.busMap,
                 persistedSelection = state.persistedSelection,
+                alertsByTargetKey = state.alertsByTargetKey,
                 nowEpochMillis = state.nowEpochMillis,
                 onSearchQueryChange = viewModel::updateMapSearchQuery,
                 onRetryDirectory = { viewModel.ensureMapDirectoryLoaded(forceRefresh = true) },
@@ -272,9 +275,27 @@ private fun DestinationContent(
                 onClearInspectedRoute = viewModel::clearInspectedRoute,
                 onPinStopRouteToToday = viewModel::pinStopRouteToToday,
                 onPinRouteStopToToday = viewModel::pinRouteStopToToday,
+                onOpenStopRouteAlert = viewModel::openAlertSheetForStopRoute,
+                onOpenRouteStopAlert = viewModel::openAlertSheetForRouteStop,
                 onGoToTodayTab = { viewModel.selectDestination(AppDestination.TODAY) },
                 modifier = modifier,
             )
         }
+    }
+
+    if (state.alertSheet.isOpen) {
+        val sheetTargetKey = state.alertSheet.target?.targetKey
+        BusAlertBottomSheet(
+            sheetState = state.alertSheet,
+            config = state.alertConfig,
+            existingRecord = sheetTargetKey?.let { state.alertsByTargetKey[it] },
+            nowEpochMillis = state.nowEpochMillis,
+            onDismiss = viewModel::dismissAlertSheet,
+            onSelectLeadMinutes = viewModel::selectAlertLeadMinutes,
+            onPermissionResult = viewModel::onAlertNotificationPermissionResult,
+            onConfirmArm = viewModel::confirmArmAlert,
+            onCancelAlert = viewModel::cancelCurrentAlert,
+            onRecheckStatus = viewModel::recheckCurrentAlertStatus,
+        )
     }
 }
