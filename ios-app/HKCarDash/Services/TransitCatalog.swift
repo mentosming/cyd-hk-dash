@@ -188,21 +188,44 @@ enum TransitCatalog {
         return out.sorted { $0.seq < $1.seq }
     }
 
-    /// Ordered stops for an exact KMB route+direction+serviceType branch.
+    /// Ordered stops for an exact KMB route+direction+serviceType branch (session-cached
+    /// via `TransitService.fetchKMBRouteStopPairs` so repeated lookups avoid duplicate calls).
     static func kmbRouteStops(
         route: String,
         dir: String,
         serviceType: String,
-        stopsById: [String: KMBStop]
+        stopsById: [String: KMBStop] = [:]
     ) async -> [KMBRouteStop] {
-        let normRoute = route.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let dirSegment = dir.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "I"
-            ? "inbound" : "outbound"
-        let st = serviceType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "1" : serviceType
-        guard !normRoute.isEmpty,
-              let data = await get("https://data.etabus.gov.hk/v1/transport/kmb/route-stop/\(normRoute)/\(dirSegment)/\(st)")
-        else { return [] }
-        return parseKMBRouteStops(data, stopsById: stopsById)
+        let pairs = await TransitService.fetchKMBRouteStopPairs(
+            route: route,
+            dir: dir,
+            serviceType: serviceType)
+        return pairs.map { KMBRouteStop(seq: $0.seq, stopId: $0.stopId, stop: stopsById[$0.stopId]) }
+    }
+
+    /// Classifies how many times `stopId` appears in an already-parsed official route-stop list.
+    static func kmbStopVisitMembership(
+        stopId: String,
+        in routeStops: [KMBRouteStop]
+    ) -> KMBStopVisitMembership {
+        TransitService.classifyKMBStopMembership(
+            stopId: stopId,
+            routeStopPairs: routeStops.map { (seq: $0.seq, stopId: $0.stopId) })
+    }
+
+    /// Official stop membership for one KMB `(stopId, route, dir, serviceType)` branch
+    /// via `kmbRouteStops(route:dir:serviceType:)`.
+    static func kmbStopVisitMembership(
+        stopId: String,
+        route: String,
+        dir: String,
+        serviceType: String
+    ) async -> KMBStopVisitMembership {
+        let routeStops = await kmbRouteStops(
+            route: route,
+            dir: dir,
+            serviceType: serviceType)
+        return kmbStopVisitMembership(stopId: stopId, in: routeStops)
     }
 
     /// All KMB route+bound+serviceType variants (cached per session).

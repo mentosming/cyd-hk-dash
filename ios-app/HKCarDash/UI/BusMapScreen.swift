@@ -458,17 +458,17 @@ struct BusMapScreen: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let board = model.stopBoard, !board.routes.isEmpty {
             let dupRoutes = duplicateRouteCounts(board.routes)
-            let branchCounts = sameStopBranchCounts(board.routes)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(board.routes) { item in
-                            let branchKey = "\(item.branch.route)|\(item.branch.dir)|\(item.branch.serviceType)"
+                            let membershipKey = BusMapModel.membershipKey(stopId: stop.id, branch: item.branch)
                             routeBoardRow(
                                 stop: stop,
                                 item: item,
                                 showBranchDisambiguator: (dupRoutes[item.branch.route] ?? 0) > 1,
-                                isUniqueAtStop: (branchCounts[branchKey] ?? 0) == 1,
+                                isUniqueAtStop: model.isProvenUniqueAtStop(stopId: stop.id, branch: item.branch),
+                                isResolvingMembership: model.resolvingMembershipKeys.contains(membershipKey),
                                 isHighlighted: model.matchesHighlight(item.branch))
                             .id(item.id)
                         }
@@ -513,20 +513,12 @@ struct BusMapScreen: View {
         return counts
     }
 
-    private func sameStopBranchCounts(_ routes: [KMBStopBoardRoute]) -> [String: Int] {
-        var counts: [String: Int] = [:]
-        for r in routes {
-            let key = "\(r.branch.route)|\(r.branch.dir)|\(r.branch.serviceType)"
-            counts[key, default: 0] += 1
-        }
-        return counts
-    }
-
     private func routeBoardRow(
         stop: TransitCatalog.KMBStop,
         item: KMBStopBoardRoute,
         showBranchDisambiguator: Bool,
         isUniqueAtStop: Bool,
+        isResolvingMembership: Bool,
         isHighlighted: Bool
     ) -> some View {
         let alreadyAdded = dashboardConfig.containsKMBChoice(
@@ -621,7 +613,7 @@ struct BusMapScreen: View {
                 }
 
                 Button {
-                    addRouteToToday(stop: stop, item: item, isUniqueAtStop: isUniqueAtStop)
+                    handleAddRouteTap(stop: stop, item: item)
                 } label: {
                     Label(alreadyAdded ? "已在今日" : "加到今日",
                           systemImage: alreadyAdded ? "checkmark.circle.fill" : "plus.circle.fill")
@@ -636,6 +628,7 @@ struct BusMapScreen: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .disabled(isResolvingMembership)
                 .accessibilityLabel(alreadyAdded
                     ? "\(item.branch.route)往\(item.destTc)已經喺今日首頁"
                     : "將\(item.branch.route)往\(item.destTc)加到今日首頁")
@@ -836,11 +829,89 @@ struct BusMapScreen: View {
             if let fetched {
                 model.stopBoard = fetched
                 model.etaLoadFailed = false
-            } else if model.stopBoard == nil {
-                model.etaLoadFailed = true
+                model.isLoadingETA = false
+                await resolveCandidateMemberships(stopId: stopId, routes: fetched.routes)
+                if Task.isCancelled { return }
+            } else {
+                if model.stopBoard == nil {
+                    model.etaLoadFailed = true
+                }
+                model.isLoadingETA = false
             }
-            model.isLoadingETA = false
             try? await Task.sleep(for: .seconds(30))
+        }
+    }
+
+    /// Resolves official `/route-stop/` membership ONLY for board rows that have a saved
+    /// renumbering candidate on Today (never prefetches every route on the board blindly).
+    @MainActor
+    private func resolveCandidateMemberships(stopId: String, routes: [KMBStopBoardRoute]) async {
+        var checkedKeys = Set<String>()
+        for item in routes {
+            if Task.isCancelled || model.selectedStop?.id != stopId { return }
+            let seq = item.branch.seq > 0 ? item.branch.seq : nil
+            guard dashboardConfig.hasRenumberingCandidate(
+                stopId: stopId,
+                route: item.branch.route,
+                dir: item.branch.dir,
+                serviceType: item.branch.serviceType,
+                seq: seq
+            ) else { continue }
+
+            let key = BusMapModel.membershipKey(stopId: stopId, branch: item.branch)
+            guard checkedKeys.insert(key).inserted else { continue }
+            if let existing = model.canonicalMemberships[key], existing != .unknown {
+                continue
+            }
+
+            let membership = await TransitCatalog.kmbStopVisitMembership(
+                stopId: stopId,
+                route: item.branch.route,
+                dir: item.branch.dir,
+                serviceType: item.branch.serviceType)
+            if Task.isCancelled || model.selectedStop?.id != stopId { return }
+            if membership != .unknown {
+                model.canonicalMemberships[key] = membership
+            }
+        }
+    }
+
+    private func handleAddRouteTap(stop: TransitCatalog.KMBStop, item: KMBStopBoardRoute) {
+        let key = BusMapModel.membershipKey(stopId: stop.id, branch: item.branch)
+        let seq = item.branch.seq > 0 ? item.branch.seq : nil
+        let cfg = DashboardConfig.current
+        let needsCanonicalCheck = cfg.hasRenumberingCandidate(
+            stopId: stop.id,
+            route: item.branch.route,
+            dir: item.branch.dir,
+            serviceType: item.branch.serviceType,
+            seq: seq)
+            && (model.canonicalMemberships[key] == nil || model.canonicalMemberships[key] == .unknown)
+
+        guard needsCanonicalCheck else {
+            addRouteToToday(
+                stop: stop,
+                item: item,
+                isUniqueAtStop: model.isProvenUniqueAtStop(stopId: stop.id, branch: item.branch))
+            return
+        }
+
+        guard !model.resolvingMembershipKeys.contains(key) else { return }
+        model.resolvingMembershipKeys.insert(key)
+        Task { @MainActor in
+            defer { model.resolvingMembershipKeys.remove(key) }
+            let membership = await TransitCatalog.kmbStopVisitMembership(
+                stopId: stop.id,
+                route: item.branch.route,
+                dir: item.branch.dir,
+                serviceType: item.branch.serviceType)
+            if membership != .unknown {
+                model.canonicalMemberships[key] = membership
+            }
+            addRouteToToday(
+                stop: stop,
+                item: item,
+                isUniqueAtStop: model.isProvenUniqueAtStop(stopId: stop.id, branch: item.branch))
         }
     }
 
@@ -1049,6 +1120,8 @@ final class BusMapModel: ObservableObject {
     @Published var tooZoomedOut = false
     @Published var stopsRevision = 0
     @Published var focusRequest: MapFocus?
+    @Published var canonicalMemberships: [String: KMBStopVisitMembership] = [:]
+    @Published var resolvingMembershipKeys: Set<String> = []
 
     func matchesHighlight(_ branch: KMBBranchKey) -> Bool {
         guard let target = highlightedBranch else {
@@ -1059,6 +1132,20 @@ final class BusMapModel: ObservableObject {
         if let st = target.serviceType, !st.isEmpty, branch.serviceType != st { return false }
         if let seq = target.seq, seq > 0, branch.seq > 0, branch.seq != seq { return false }
         return true
+    }
+
+    static func membershipKey(stopId: String, branch: KMBBranchKey) -> String {
+        "\(stopId)|\(branch.route)|\(branch.dir)|\(branch.serviceType)"
+    }
+
+    /// True ONLY when official `TransitCatalog.kmbRouteStops(route:dir:serviceType:)`
+    /// proved single-visit membership for this exact `stopId` and branch.
+    func isProvenUniqueAtStop(stopId: String, branch: KMBBranchKey) -> Bool {
+        guard let membership = canonicalMemberships[Self.membershipKey(stopId: stopId, branch: branch)],
+              case .unique(let canonicalSeq) = membership else {
+            return false
+        }
+        return branch.seq <= 0 || canonicalSeq == branch.seq
     }
 }
 

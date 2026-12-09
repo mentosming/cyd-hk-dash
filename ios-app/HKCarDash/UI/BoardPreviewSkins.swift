@@ -34,7 +34,7 @@ struct BoardBusPoleSkin: View {
 
     private func row(_ line: TransitLine?) -> some View {
         let split = line.map { CityFormat.transitSplitLabel($0.label) }
-        let etas = line.flatMap { TransitService.cachedETAs(params: $0.params)?.etas }
+        let etas = line.flatMap { TransitService.cachedETAs(params: $0.params, stopSeq: $0.stopSeq)?.etas }
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(split?.route.isEmpty == false ? split!.route : (split?.dest ?? ""))
@@ -92,7 +92,7 @@ struct BoardMTRSkin: View {
         let info: (name: String, col: UInt32) =
             mtrTable.indices.contains(idx) ? mtrTable[idx] : (name: "", col: 0x8A8A8A)
         let dest = line.map { toward($0.label) } ?? ""
-        let etas = line.flatMap { TransitService.cachedETAs(params: $0.params)?.etas }
+        let etas = line.flatMap { TransitService.cachedETAs(params: $0.params, stopSeq: $0.stopSeq)?.etas }
         return HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 2).fill(Board.hex(info.col)).frame(width: 8)
                 .padding(.vertical, 8)

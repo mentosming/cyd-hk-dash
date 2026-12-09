@@ -7,10 +7,11 @@ struct MapHubScreen: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    // Regular size classes on iPadOS place the native floating TabView bar at the top;
-    // reserve a compact header inset so the mode selector clears it without affecting iPhone.
+    // iPadOS 18+ regular size classes place the native floating TabView bar at the top;
+    // reserve a compact header inset so the mode selector clears it without affecting iPhone or iPadOS 17.
     private var topTabBarInset: CGFloat {
-        (horizontalSizeClass == .regular && verticalSizeClass == .regular) ? 48 : 0
+        guard #available(iOS 18.0, *) else { return 0 }
+        return (horizontalSizeClass == .regular && verticalSizeClass == .regular) ? 48 : 0
     }
 
     var body: some View {

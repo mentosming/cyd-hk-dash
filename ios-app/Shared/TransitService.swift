@@ -110,9 +110,55 @@ struct KMBStopBoardSnapshot: Equatable {
     let fetchedAt: Date
 }
 
+/// Official route-stop membership for a specific KMB stopId on one (route, dir, serviceType) branch,
+/// derived solely from `/v1/transport/kmb/route-stop/{route}/{outbound|inbound}/{serviceType}`.
+/// A single ETA row or single stop-board row must NEVER infer `.unique`.
+enum KMBStopVisitMembership: Equatable {
+    case unique(seq: Int)
+    case repeated(seqs: [Int])
+    case unknown
+
+    var uniqueSeq: Int? {
+        if case .unique(let seq) = self { return seq }
+        return nil
+    }
+}
+
+private final class KMBRouteStopCache {
+    static let shared = KMBRouteStopCache()
+    private let lock = NSLock()
+    private var entries: [String: [(seq: Int, stopId: String)]] = [:]
+
+    func get(_ key: String) -> [(seq: Int, stopId: String)]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[key]
+    }
+
+    func set(_ key: String, value: [(seq: Int, stopId: String)]) {
+        lock.lock()
+        defer { lock.unlock() }
+        entries[key] = value
+    }
+}
+
 final class TransitService {
     /// Rejects genuinely expired ETA samples older than -60s relative to `now`.
     static let expiredETAToleranceSeconds: TimeInterval = -60
+
+    private let dataLoader: (URL) async -> Data?
+    private let membershipResolver: (String, String, String, String) async -> KMBStopVisitMembership
+    private let cacheDefaults: UserDefaults
+
+    init(
+        dataLoader: ((URL) async -> Data?)? = nil,
+        membershipResolver: ((String, String, String, String) async -> KMBStopVisitMembership)? = nil,
+        cacheDefaults: UserDefaults = AppGroup.defaults
+    ) {
+        self.dataLoader = dataLoader ?? TransitService.get
+        self.membershipResolver = membershipResolver ?? TransitService.resolveKMBStopMembership
+        self.cacheDefaults = cacheDefaults
+    }
 
     /// Card params (stored in ScreenLayout.Card.params):
     ///  op: "kmb" | "ctb" | "mtr"
@@ -202,12 +248,15 @@ final class TransitService {
 
     static func cachedETAs(params: [String: String],
                            stopSeq: Int? = nil,
-                           allowGenericFallback: Bool = true,
+                           allowGenericFallback: Bool = false,
                            defaults: UserDefaults = AppGroup.defaults) -> (etas: ETAs, at: Date)? {
         let primaryKey = "transitEta_\(key(for: params, stopSeq: stopSeq))"
         if let hit = readCacheEntry(forKey: primaryKey, defaults: defaults) {
             return hit
         }
+        // Only fall back to the generic (no-seq) cache for seq-bearing KMB lines when
+        // the caller explicitly proved canonical single-visit membership. True sequence-less
+        // legacy callers (stopSeq == nil) already read the generic key directly via primaryKey.
         if allowGenericFallback, let stopSeq, stopSeq > 0, params["op"] == "kmb" {
             let genericKey = "transitEta_\(key(for: params))"
             return readCacheEntry(forKey: genericKey, defaults: defaults)
@@ -230,15 +279,99 @@ final class TransitService {
         if let stopSeq, stopSeq > 0, params["op"] == "kmb" {
             let genericKey = "transitEta_\(key(for: params))"
             if writeGenericAlias {
+                // Only uniquely-proved KMB stops retain a generic alias for true
+                // sequence-less legacy callers.
                 defaults.set(data, forKey: genericKey)
                 defaults.set(ts, forKey: "\(genericKey)_at")
             } else {
-                // Real repeated circular visit: clear any stale generic cache so
-                // distinct visits at the same stop never cross-contaminate.
+                // Repeated circular visit or unknown membership: clear any stale generic
+                // key so distinct visits at the same stop never cross-contaminate.
                 defaults.removeObject(forKey: genericKey)
                 defaults.removeObject(forKey: "\(genericKey)_at")
             }
         }
+    }
+
+    // MARK: Official KMB route-stop membership (canonical, cached per branch)
+
+    /// Parses `/v1/transport/kmb/route-stop/{route}/{outbound|inbound}/{serviceType}` JSON
+    /// into ordered `(seq, stopId)` pairs.
+    static func parseKMBRouteStopPairs(_ data: Data) -> [(seq: Int, stopId: String)] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = root["data"] as? [[String: Any]] else { return [] }
+        var out: [(seq: Int, stopId: String)] = []
+        out.reserveCapacity(rows.count)
+        for row in rows {
+            guard let rawStop = row["stop"] as? String else { continue }
+            let stopId = rawStop.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !stopId.isEmpty else { continue }
+            let seq = parseInt(row["seq"]) ?? (out.count + 1)
+            out.append((seq: seq, stopId: stopId))
+        }
+        return out.sorted { $0.seq < $1.seq }
+    }
+
+    /// Classifies how many times `stopId` appears on one official KMB route+dir+serviceType branch.
+    static func classifyKMBStopMembership(
+        stopId: String,
+        routeStopPairs: [(seq: Int, stopId: String)]
+    ) -> KMBStopVisitMembership {
+        let target = stopId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, !routeStopPairs.isEmpty else { return .unknown }
+        var seen = Set<Int>()
+        let matchedSeqs = routeStopPairs
+            .filter { $0.stopId == target && $0.seq > 0 }
+            .map(\.seq)
+            .filter { seen.insert($0).inserted }
+        if matchedSeqs.count == 1, let sole = matchedSeqs.first {
+            return .unique(seq: sole)
+        }
+        if matchedSeqs.count > 1 {
+            return .repeated(seqs: matchedSeqs)
+        }
+        return .unknown
+    }
+
+    /// Fetches `/v1/transport/kmb/route-stop/{route}/{outbound|inbound}/{serviceType}` with
+    /// in-memory session caching of non-empty responses (failures are never cached so retries succeed).
+    static func fetchKMBRouteStopPairs(
+        route: String,
+        dir: String,
+        serviceType: String,
+        dataLoader: ((URL) async -> Data?)? = nil,
+        useCache: Bool = true
+    ) async -> [(seq: Int, stopId: String)] {
+        let normRoute = route.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let dirSegment = dir.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "I"
+            ? "inbound" : "outbound"
+        let trimmedST = serviceType.trimmingCharacters(in: .whitespacesAndNewlines)
+        let st = trimmedST.isEmpty ? "1" : trimmedST
+        guard !normRoute.isEmpty else { return [] }
+
+        let cacheKey = "\(normRoute)|\(dirSegment)|\(st)"
+        if useCache, let cached = KMBRouteStopCache.shared.get(cacheKey) {
+            return cached
+        }
+        guard let url = URL(string: "https://data.etabus.gov.hk/v1/transport/kmb/route-stop/\(normRoute)/\(dirSegment)/\(st)"),
+              let data = await (dataLoader ?? Self.get)(url) else {
+            return []
+        }
+        let pairs = parseKMBRouteStopPairs(data)
+        if !pairs.isEmpty && useCache {
+            KMBRouteStopCache.shared.set(cacheKey, value: pairs)
+        }
+        return pairs
+    }
+
+    /// Resolves official route-stop membership for one KMB `(stopId, route, dir, serviceType)`.
+    static func resolveKMBStopMembership(
+        stopId: String,
+        route: String,
+        dir: String,
+        serviceType: String
+    ) async -> KMBStopVisitMembership {
+        let pairs = await fetchKMBRouteStopPairs(route: route, dir: dir, serviceType: serviceType)
+        return classifyKMBStopMembership(stopId: stopId, routeStopPairs: pairs)
     }
 
     /// Live fetch that also writes the last-good cache on success.
@@ -248,8 +381,9 @@ final class TransitService {
             result.etas,
             params: params,
             stopSeq: stopSeq,
-            writeGenericAlias: !result.hasRepeatedSeq,
-            at: result.etas.dataTimestamp ?? now)
+            writeGenericAlias: result.allowGenericAlias,
+            at: result.etas.dataTimestamp ?? now,
+            defaults: cacheDefaults)
         return result.etas
     }
 
@@ -259,31 +393,44 @@ final class TransitService {
 
     private func fetchWithMeta(params: [String: String],
                                stopSeq: Int? = nil,
-                               now: Date = Date()) async -> (etas: ETAs, hasRepeatedSeq: Bool)? {
+                               now: Date = Date()) async -> (etas: ETAs, hasRepeatedSeq: Bool, allowGenericAlias: Bool)? {
         switch params["op"] {
         case "kmb":
             guard let stop = params["stop"], let route = params["route"] else { return nil }
+            let dir = params["dir"] ?? "O"
             let st = params["serviceType"] ?? "1"
             guard let url = URL(string:
                 "https://data.etabus.gov.hk/v1/transport/kmb/eta/\(stop)/\(route)/\(st)")
             else { return nil }
-            guard let data = await Self.get(url) else { return nil }
-            return Self.parseBusETAResult(data, dir: params["dir"] ?? "O", serviceType: st, seq: stopSeq, now: now)
+            guard let data = await dataLoader(url) else { return nil }
+            let membership: KMBStopVisitMembership
+            if let seq = stopSeq, seq > 0 {
+                membership = await membershipResolver(stop, route, dir, st)
+            } else {
+                membership = .unknown
+            }
+            return Self.parseBusETAResult(
+                data,
+                dir: dir,
+                serviceType: st,
+                seq: stopSeq,
+                stopMembership: membership,
+                now: now)
         case "ctb":
             guard let stop = params["stop"], let route = params["route"] else { return nil }
             guard let url = URL(string:
                 "https://rt.data.gov.hk/v2/transport/citybus/eta/CTB/\(stop)/\(route)")
             else { return nil }
-            guard let data = await Self.get(url) else { return nil }
+            guard let data = await dataLoader(url) else { return nil }
             return Self.parseBusETAResult(data, dir: params["dir"] ?? "O", serviceType: nil, seq: nil, now: now)
         case "mtr":
             guard let line = params["line"], let sta = params["sta"] else { return nil }
             guard let url = URL(string: "https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php"
                 + "?line=\(line)&sta=\(sta)") else { return nil }
-            guard let data = await Self.get(url) else { return nil }
+            guard let data = await dataLoader(url) else { return nil }
             guard let etas = Self.parseMTR(data, line: line, sta: sta,
                                            dir: params["dir"] ?? "UP", now: now) else { return nil }
-            return (etas, false)
+            return (etas, false, true)
         default:
             return nil
         }
@@ -507,22 +654,31 @@ final class TransitService {
     /// KMB & CTB share the shape: {"data":[{dir:"O"|"I", eta: ISO8601?|null,
     /// rmk_tc, data_timestamp, ...}]}. Rejects genuinely expired samples (< -60s),
     /// retains absolute etaDates + upstream data_timestamp, and marks 原定班次.
-    /// When `seq` is provided (> 0), matches exact `seq` first; if renumbered, recovers
-    /// only when the matching direction+service context has exactly one distinct actual
-    /// sequence, returning `nil` on no-match or ambiguous repeated circular visits.
+    /// When `seq` is provided (> 0), matches exact `seq` first; renumbering recovery
+    /// requires official `.unique(seq:)` membership proven by `/route-stop/` — a single
+    /// ETA seq never infers uniqueness. Returns `nil` when the exact visit is absent on
+    /// repeated or unknown-membership routes so last-good sequence cache is preserved.
     static func parseBusETA(_ data: Data,
                             dir: String,
                             serviceType: String? = nil,
                             seq: Int? = nil,
+                            stopMembership: KMBStopVisitMembership = .unknown,
                             now: Date) -> ETAs? {
-        parseBusETAResult(data, dir: dir, serviceType: serviceType, seq: seq, now: now)?.etas
+        parseBusETAResult(
+            data,
+            dir: dir,
+            serviceType: serviceType,
+            seq: seq,
+            stopMembership: stopMembership,
+            now: now)?.etas
     }
 
     static func parseBusETAResult(_ data: Data,
                                   dir: String,
                                   serviceType: String? = nil,
                                   seq: Int? = nil,
-                                  now: Date) -> (etas: ETAs, hasRepeatedSeq: Bool)? {
+                                  stopMembership: KMBStopVisitMembership = .unknown,
+                                  now: Date) -> (etas: ETAs, hasRepeatedSeq: Bool, allowGenericAlias: Bool)? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rows = root["data"] as? [[String: Any]] else { return nil }
         let wantDir = dir.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -544,18 +700,42 @@ final class TransitService {
         }
 
         let distinctSeqs = Set(contextRows.compactMap { parseInt($0["seq"]) }.filter { $0 > 0 })
-        let hasRepeatedSeq = distinctSeqs.count > 1
+        let isRepeatedByCatalog: Bool
+        if case .repeated = stopMembership {
+            isRepeatedByCatalog = true
+        } else {
+            isRepeatedByCatalog = false
+        }
+        let hasRepeatedSeq = distinctSeqs.count > 1 || isRepeatedByCatalog
+        let isProvenUnique: Bool
+        if case .unique = stopMembership, !hasRepeatedSeq {
+            isProvenUnique = true
+        } else {
+            isProvenUnique = false
+        }
 
         let targetRows: [[String: Any]]
         if let wantSeq = seq, wantSeq > 0 {
             let exactRows = contextRows.filter { parseInt($0["seq"]) == wantSeq }
             if !exactRows.isEmpty {
                 targetRows = exactRows
-            } else if distinctSeqs.count == 1, let soleSeq = distinctSeqs.first {
-                targetRows = contextRows.filter { parseInt($0["seq"]) == soleSeq }
+            } else if case .unique(let canonicalSeq) = stopMembership, !hasRepeatedSeq {
+                let canonicalRows = contextRows.filter { parseInt($0["seq"]) == canonicalSeq }
+                if !canonicalRows.isEmpty {
+                    targetRows = canonicalRows
+                } else if contextRows.isEmpty {
+                    // Proven unique stop on this branch with genuinely no ETA rows right now:
+                    // safe to surface genuine empty / non-service status.
+                    targetRows = []
+                } else {
+                    // ETA feed carries a sequence that disagrees with official route-stop:
+                    // never overwrite last-good cache.
+                    return nil
+                }
             } else {
-                // No matching row or ambiguous repeated circular visits — never stamp
-                // a no-match as successful empty or overwrite last-good cache.
+                // Repeated circular visit or directory lookup unavailable — stick to exact
+                // saved sequence, never infer uniqueness from a single ETA row, and never
+                // overwrite last-good cache from another visit.
                 return nil
             }
         } else {
@@ -631,7 +811,13 @@ final class TransitService {
         if schedMask != 0 { out.scheduledMask = schedMask }
         if anyRemark { out.remarks = remarks }
         out.dataTimestamp = oldestTs ?? generatedTs
-        return (out, hasRepeatedSeq)
+        let allowGenericAlias: Bool
+        if let wantSeq = seq, wantSeq > 0 {
+            allowGenericAlias = isProvenUnique
+        } else {
+            allowGenericAlias = !hasRepeatedSeq
+        }
+        return (out, hasRepeatedSeq, allowGenericAlias)
     }
 
     /// MTR: {"status":1,"data":{"LINE-STA":{"UP":[{"time":"yyyy-MM-dd HH:mm:ss"}],
