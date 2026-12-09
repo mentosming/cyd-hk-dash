@@ -1,0 +1,479 @@
+// Unit tests for 香港有格 one-shot KMB bus arrival alerts (iOS APNs client,
+// Keychain credentials, HTTP contract, notification payload routing, and UI state).
+import SwiftUI
+import UserNotifications
+import XCTest
+@testable import HKCarDash
+
+// MARK: - Test Doubles
+
+private final class InMemorySecretStorage: BusAlertSecretStorage {
+    var data: Data?
+    func read() -> Data? { data }
+    @discardableResult func write(_ data: Data) -> Bool {
+        self.data = data
+        return true
+    }
+    func delete() { data = nil }
+}
+
+private final class MockHTTPTransport: BusAlertHTTPTransport, @unchecked Sendable {
+    struct RecordedRequest {
+        let method: String
+        let url: String
+        let authHeader: String?
+        let bodyJSON: [String: Any]?
+    }
+
+    private let lock = NSLock()
+    private var handlers: [(URLRequest) throws -> (Int, Data)] = []
+    private(set) var requests: [RecordedRequest] = []
+
+    func enqueue(status: Int, json: [String: Any] = [:]) {
+        let data = (try? JSONSerialization.data(withJSONObject: json)) ?? Data()
+        enqueue(status: status, data: data)
+    }
+
+    func enqueue(status: Int, data: Data) {
+        lock.lock()
+        handlers.append { _ in (status, data) }
+        lock.unlock()
+    }
+
+    func enqueueError(_ error: Error) {
+        lock.lock()
+        handlers.append { _ in throw error }
+        lock.unlock()
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let bodyJSON: [String: Any]? = request.httpBody.flatMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        }
+        let rec = RecordedRequest(
+            method: request.httpMethod ?? "GET",
+            url: request.url?.absoluteString ?? "",
+            authHeader: request.value(forHTTPHeaderField: "Authorization"),
+            bodyJSON: bodyJSON)
+
+        lock.lock()
+        requests.append(rec)
+        let handler = handlers.isEmpty ? nil : handlers.removeFirst()
+        lock.unlock()
+
+        guard let handler else {
+            throw URLError(.badServerResponse)
+        }
+        let (status, data) = try handler(request)
+        let response = HTTPURLResponse(
+            url: request.url ?? URL(string: "https://alerts.example.com")!,
+            statusCode: status,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"])!
+        return (data, response)
+    }
+}
+
+@MainActor
+private final class MockPushSystem: BusAlertPushSystem {
+    var status: UNAuthorizationStatus = .notDetermined
+    var grantOnRequest: Bool = true
+    var requestCount = 0
+    var registerRemoteCount = 0
+    var onRegisterRemote: (() -> Void)?
+
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        status
+    }
+
+    func requestAlertAuthorization() async -> (granted: Bool, status: UNAuthorizationStatus) {
+        requestCount += 1
+        status = grantOnRequest ? .authorized : .denied
+        return (grantOnRequest, status)
+    }
+
+    func registerForRemoteNotifications() {
+        registerRemoteCount += 1
+        onRegisterRemote?()
+    }
+}
+
+// MARK: - Tests
+
+@MainActor
+final class BusAlertsTests: XCTestCase {
+    private let sampleStopId = "1234567890ABCDEF"
+    private let sampleBaseURL = URL(string: "https://alerts.example.com")!
+
+    private var testDefaults: UserDefaults!
+    private var suiteName: String!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "BusAlertsTests.\(UUID().uuidString)"
+        testDefaults = UserDefaults(suiteName: suiteName)!
+    }
+
+    override func tearDown() {
+        testDefaults.removePersistentDomain(forName: suiteName)
+        super.tearDown()
+    }
+
+    private func sampleTarget(seq: Int? = 12) -> BusAlertTarget {
+        BusAlertTarget(
+            stopId: sampleStopId,
+            stopName: "旺角奶路臣街",
+            route: "1A",
+            direction: "O",
+            serviceType: 1,
+            stopSequence: seq,
+            destTc: "中秀茂坪")
+    }
+
+    // MARK: 1. Config URL validation
+
+    func testBaseURLRejectsNonHTTPSAndUnexpandedValues() {
+        XCTAssertNil(BusAlertConfig.resolveBaseURL(raw: nil))
+        XCTAssertNil(BusAlertConfig.resolveBaseURL(raw: ""))
+        XCTAssertNil(BusAlertConfig.resolveBaseURL(raw: "   "))
+        XCTAssertNil(BusAlertConfig.resolveBaseURL(raw: "$(BUS_ALERTS_BASE_URL)"))
+        XCTAssertNil(BusAlertConfig.resolveBaseURL(raw: "http://127.0.0.1:8080"))
+        XCTAssertNil(BusAlertConfig.resolveBaseURL(raw: "https://"))
+        XCTAssertNil(BusAlertConfig.resolveBaseURL(raw: "https://user:pass@alerts.example.com"))
+        XCTAssertNil(BusAlertConfig.resolveBaseURL(raw: "https://alerts.example.com?foo=bar"))
+
+        XCTAssertEqual(
+            BusAlertConfig.resolveBaseURL(raw: "https://alerts.example.com/")?.absoluteString,
+            "https://alerts.example.com")
+        XCTAssertEqual(
+            BusAlertConfig.resolveBaseURL(raw: "https://alerts.example.com/api/")?.absoluteString,
+            "https://alerts.example.com/api")
+    }
+
+    // MARK: 2. Eligibility (KMB only, no CTB / MTR / unknown stop)
+
+    func testEligibilityRejectsCTBMTRAndUnknownStop() {
+        // Valid KMB
+        let valid = BusAlertTarget.validated(
+            op: "kmb", stopId: "abcdef0123456789", stopName: "尖沙咀碼頭",
+            route: "1a", dir: "o", serviceType: "1", stopSeq: 3, destTc: "中秀茂坪")
+        XCTAssertNotNil(valid)
+        XCTAssertEqual(valid?.stopId, "ABCDEF0123456789")
+        XCTAssertEqual(valid?.route, "1A")
+        XCTAssertEqual(valid?.direction, "O")
+        XCTAssertEqual(valid?.serviceType, 1)
+        XCTAssertEqual(valid?.stopSequence, 3)
+
+        // Reject CTB
+        XCTAssertNil(BusAlertTarget.validated(
+            op: "ctb", stopId: sampleStopId, stopName: "中環",
+            route: "6", dir: "O", serviceType: "1", stopSeq: 1, destTc: "赤柱"))
+
+        // Reject MTR
+        XCTAssertNil(BusAlertTarget.validated(
+            op: "mtr", stopId: sampleStopId, stopName: "將軍澳",
+            route: "TKL", dir: "O", serviceType: "1", stopSeq: 1, destTc: "寶琳"))
+
+        // Reject unknown / malformed stop ID
+        XCTAssertNil(BusAlertTarget.validated(
+            op: "kmb", stopId: "SHORT_STOP", stopName: "未知",
+            route: "1A", dir: "O", serviceType: "1", stopSeq: 1, destTc: "中秀茂坪"))
+        XCTAssertNil(BusAlertTarget.validated(
+            op: "kmb", stopId: nil, stopName: nil,
+            route: "1A", dir: "O", serviceType: "1", stopSeq: 1, destTc: "中秀茂坪"))
+    }
+
+    // MARK: 3. Keychain credentials format (UUIDv4 + 43-char base64url 32B secret)
+
+    func testCredentialsStorePersistsUUIDAnd43CharSecretTogether() throws {
+        let storage = InMemorySecretStorage()
+        let store = BusAlertCredentialStore(storage: storage)
+
+        XCTAssertNil(store.loadExisting())
+        let created = try XCTUnwrap(store.loadOrCreate())
+        XCTAssertTrue(created.wasCreated)
+        XCTAssertTrue(created.credentials.isValid)
+        XCTAssertEqual(created.credentials.secret.count, 43)
+        XCTAssertEqual(BusAlertCredentials.decodeBase64URL(created.credentials.secret)?.count, 32)
+        XCTAssertNotNil(UUID(uuidString: created.credentials.installId))
+
+        let reloaded = try XCTUnwrap(store.loadOrCreate())
+        XCTAssertFalse(reloaded.wasCreated)
+        XCTAssertEqual(reloaded.credentials, created.credentials)
+    }
+
+    // MARK: 4. Typed APNs payload validation & cold/warm routing
+
+    func testNotificationPayloadValidationAndExpiredDrop() {
+        let now = ISO8601DateFormatter().date(from: "2026-07-17T14:30:00Z")!
+        let validUserInfo: [AnyHashable: Any] = [
+            "alertId": "11111111-2222-3333-4444-555555555555",
+            "stopId": sampleStopId,
+            "route": "1A",
+            "direction": "I",
+            "serviceType": 2,
+            "stopSequence": 14,
+            "etaAt": "2026-07-17T14:35:00Z",
+            "stopName": "旺角奶路臣街",
+            "expiresAt": "2026-07-17T15:30:00Z",
+        ]
+
+        if case .valid(let payload) = BusAlertNotificationPayload.parse(userInfo: validUserInfo, now: now) {
+            XCTAssertEqual(payload.stopId, sampleStopId)
+            XCTAssertEqual(payload.route, "1A")
+            XCTAssertEqual(payload.direction, "I")
+            XCTAssertEqual(payload.serviceType, 2)
+            XCTAssertEqual(payload.stopSequence, 14)
+            XCTAssertEqual(payload.etaClockText, "22:35") // UTC 14:35 == Asia/Hong_Kong 22:35
+            let req = payload.focusRequest
+            XCTAssertEqual(req.stopId, sampleStopId)
+            XCTAssertEqual(req.route, "1A")
+            XCTAssertEqual(req.dir, "I")
+            XCTAssertEqual(req.serviceType, "2")
+            XCTAssertEqual(req.stopSeq, 14)
+        } else {
+            XCTFail("Expected valid notification payload")
+        }
+
+        // Expired payload must be dropped
+        var expiredInfo = validUserInfo
+        expiredInfo["expiresAt"] = "2026-07-17T14:29:00Z"
+        XCTAssertEqual(
+            BusAlertNotificationPayload.parse(userInfo: expiredInfo, now: now),
+            .expired(alertId: "11111111-2222-3333-4444-555555555555"))
+
+        // Malformed stopId ignored
+        var badInfo = validUserInfo
+        badInfo["stopId"] = "INVALID"
+        XCTAssertEqual(BusAlertNotificationPayload.parse(userInfo: badInfo, now: now), .ignored)
+
+        // Foreground presentation: valid bus alert & non-bus-alert (e.g., Sushiro) present; expired suppressed
+        XCTAssertEqual(
+            BusAlertAppDelegate.foregroundPresentationOptions(
+                for: BusAlertNotificationPayload.parse(userInfo: validUserInfo, now: now)),
+            [.banner, .list, .sound])
+        XCTAssertEqual(
+            BusAlertAppDelegate.foregroundPresentationOptions(
+                for: BusAlertNotificationPayload.parse(userInfo: expiredInfo, now: now)),
+            [])
+        XCTAssertEqual(
+            BusAlertAppDelegate.foregroundPresentationOptions(
+                for: BusAlertNotificationPayload.parse(userInfo: [:], now: now)),
+            [.banner, .list, .sound])
+    }
+
+    func testColdLaunchPendingRouteRestoredOnRouterAttachAndDeepLinksPreserved() {
+        let req = Router.BusStopFocusRequest(
+            stopId: sampleStopId, route: "1A", dir: "O", serviceType: "2", stopSeq: 12)
+        BusAlertAppDelegate.enqueueOrDeliverFocus(req)
+
+        let router = Router()
+        BusAlertAppDelegate.attachRouter(router)
+        XCTAssertEqual(router.tab, .map)
+        XCTAssertEqual(router.mapMode, .bus)
+        XCTAssertEqual(router.busFocusRequest?.stopId, sampleStopId)
+        XCTAssertEqual(router.busFocusRequest?.route, "1A")
+        XCTAssertEqual(router.busFocusRequest?.dir, "O")
+        XCTAssertEqual(router.busFocusRequest?.serviceType, "2")
+        XCTAssertEqual(router.busFocusRequest?.stopSeq, 12)
+
+        // Existing hkcardash://tab/<name> deep links still work
+        router.open(URL(string: "hkcardash://tab/device")!)
+        XCTAssertEqual(router.tab, .device)
+
+        // Exact branch highlight matcher distinguishes dir, serviceType, and seq
+        let mapModel = BusMapModel()
+        mapModel.highlightedBranch = .init(route: "1A", dir: "O", serviceType: "2", seq: 12)
+        XCTAssertTrue(mapModel.matchesHighlight(
+            KMBBranchKey(stopId: sampleStopId, route: "1A", dir: "O", serviceType: "2", seq: 12)))
+        XCTAssertFalse(mapModel.matchesHighlight(
+            KMBBranchKey(stopId: sampleStopId, route: "1A", dir: "I", serviceType: "2", seq: 12)))
+        XCTAssertFalse(mapModel.matchesHighlight(
+            KMBBranchKey(stopId: sampleStopId, route: "1A", dir: "O", serviceType: "1", seq: 12)))
+        XCTAssertFalse(mapModel.matchesHighlight(
+            KMBBranchKey(stopId: sampleStopId, route: "1A", dir: "O", serviceType: "2", seq: 24)))
+    }
+
+    // MARK: 5. Arming, Retry Idempotency, 409 Cancel, Missing Token, Lost Credentials
+
+    func testArmOpensPermissionOnlyOnTapAndConfirmsOnlyOnServerResponse() async {
+        let storage = InMemorySecretStorage()
+        let transport = MockHTTPTransport()
+        let push = MockPushSystem()
+        let manager = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push,
+            defaults: testDefaults,
+            tokenTimeoutNanoseconds: 200_000_000)
+
+        // Permission must NOT be requested before user taps 開啟提醒
+        XCTAssertEqual(push.requestCount, 0)
+
+        let target = sampleTarget()
+        push.onRegisterRemote = { [weak manager] in
+            manager?.didReceiveAPNsDeviceToken("aabbccddeeff00112233445566778899")
+        }
+
+        // 1) PUT installation -> 201
+        transport.enqueue(status: 201, json: ["ok": true])
+        // 2) First PUT alert -> 503 transient upstream error (must NOT show armed!)
+        transport.enqueue(status: 503, json: ["error": "KMB upstream unavailable"])
+
+        await manager.arm(target: target, leadMinutes: .five)
+        XCTAssertEqual(push.requestCount, 1)
+        XCTAssertFalse(manager.isConfirmedArmed(for: target))
+        XCTAssertNotNil(manager.errorMessage(for: target))
+        XCTAssertEqual(transport.requests.count, 2)
+        XCTAssertEqual(transport.requests[0].method, "PUT")
+        XCTAssertEqual(transport.requests[0].bodyJSON?["platform"] as? String, "ios")
+        XCTAssertEqual(transport.requests[0].bodyJSON?["token"] as? String, "aabbccddeeff00112233445566778899")
+        let firstAlertURL = transport.requests[1].url
+
+        // 3) Retry PUT alert -> 201 armed; MUST reuse exact same UUIDv4 alertId!
+        let expiresISO = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
+        let alertId = firstAlertURL.components(separatedBy: "/").last!
+        transport.enqueue(status: 201, json: [
+            "id": alertId,
+            "state": "armed",
+            "expiresAt": expiresISO,
+            "stopId": sampleStopId,
+            "route": "1A",
+            "direction": "O",
+            "serviceType": 1,
+            "stopSequence": 12,
+            "leadMinutes": 5,
+        ])
+
+        await manager.arm(target: target, leadMinutes: .five)
+        XCTAssertEqual(transport.requests.count, 3)
+        XCTAssertEqual(transport.requests[2].url, firstAlertURL) // idempotent alertId reuse
+        XCTAssertEqual(transport.requests[2].bodyJSON?["serviceType"] as? Int, 1)
+        XCTAssertEqual(transport.requests[2].bodyJSON?["stopSequence"] as? Int, 12)
+        XCTAssertEqual(transport.requests[2].bodyJSON?["leadMinutes"] as? Int, 5)
+        XCTAssertTrue(manager.isConfirmedArmed(for: target))
+        XCTAssertNil(manager.errorMessage(for: target))
+    }
+
+    func testMissingAPNsTokenFailsVisiblyNeverSimulates() async {
+        let storage = InMemorySecretStorage()
+        let transport = MockHTTPTransport()
+        let push = MockPushSystem()
+        let manager = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push,
+            defaults: testDefaults,
+            tokenTimeoutNanoseconds: 100_000_000)
+
+        push.onRegisterRemote = { [weak manager] in
+            manager?.didFailToRegisterForRemoteNotifications(
+                NSError(domain: "APNs", code: 3010, userInfo: [NSLocalizedDescriptionKey: "Remote notifications are not supported in the simulator"]))
+        }
+
+        let target = sampleTarget()
+        await manager.arm(target: target, leadMinutes: .five)
+        XCTAssertFalse(manager.isConfirmedArmed(for: target))
+        XCTAssertEqual(transport.requests.count, 0)
+        XCTAssertNotNil(manager.errorMessage(for: target))
+    }
+
+    func testCancel409DuringSendingNeverClaimsCancellation() async {
+        let storage = InMemorySecretStorage()
+        let transport = MockHTTPTransport()
+        let push = MockPushSystem()
+        let manager = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push,
+            defaults: testDefaults)
+
+        push.onRegisterRemote = { [weak manager] in
+            manager?.didReceiveAPNsDeviceToken("00112233445566778899aabbccddeeff")
+        }
+
+        let target = sampleTarget()
+        let expiresISO = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
+        transport.enqueue(status: 200, json: ["ok": true])
+        transport.enqueue(status: 201, json: [
+            "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "state": "armed",
+            "expiresAt": expiresISO,
+            "stopId": sampleStopId,
+            "route": "1A",
+            "direction": "O",
+            "serviceType": 1,
+            "stopSequence": 12,
+            "leadMinutes": 5,
+        ])
+        await manager.arm(target: target, leadMinutes: .five)
+        XCTAssertTrue(manager.isConfirmedArmed(for: target))
+
+        // DELETE returns 409 with current state = sending
+        transport.enqueue(status: 409, json: ["state": "sending", "error": "Alert is currently sending"])
+        await manager.cancel(target: target)
+
+        XCTAssertEqual(manager.record(for: target)?.state, .sending)
+        XCTAssertNotEqual(manager.record(for: target)?.state, .cancelled)
+        XCTAssertNotNil(manager.errorMessage(for: target))
+    }
+
+    func testLostKeychainCredentialsClearsStaleLocalStateFaithfully() async {
+        let storage = InMemorySecretStorage()
+        let transport = MockHTTPTransport()
+        let push = MockPushSystem()
+        let manager = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push,
+            defaults: testDefaults)
+
+        push.onRegisterRemote = { [weak manager] in
+            manager?.didReceiveAPNsDeviceToken("ffeeddccbbaa99887766554433221100")
+        }
+
+        let target = sampleTarget()
+        let expiresISO = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
+        transport.enqueue(status: 200, json: ["ok": true])
+        transport.enqueue(status: 201, json: [
+            "id": "11111111-1111-1111-1111-111111111111",
+            "state": "armed",
+            "expiresAt": expiresISO,
+            "stopId": sampleStopId,
+            "route": "1A",
+            "direction": "O",
+            "serviceType": 1,
+            "stopSequence": 12,
+            "leadMinutes": 5,
+        ])
+        await manager.arm(target: target, leadMinutes: .five)
+        XCTAssertTrue(manager.isConfirmedArmed(for: target))
+
+        // Simulate Keychain wipe / lost credentials before cancel
+        storage.delete()
+        await manager.cancel(target: target)
+
+        XCTAssertNil(manager.record(for: target))
+        XCTAssertNotNil(manager.errorMessage(for: target))
+        // Must NOT have attempted DELETE without valid credentials
+        XCTAssertEqual(transport.requests.count, 2)
+    }
+
+    func testBusAlertSheetRendersWithoutCrashWhenUnconfigured() {
+        let manager = BusAlertManager(
+            baseURL: nil,
+            credentialStore: BusAlertCredentialStore(storage: InMemorySecretStorage()),
+            pushSystem: MockPushSystem(),
+            defaults: testDefaults)
+        XCTAssertFalse(manager.isConfigured)
+
+        let hc = UIHostingController(rootView: BusAlertSheet(target: sampleTarget(), manager: manager))
+        hc.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        hc.view.layoutIfNeeded()
+        XCTAssertNotNil(hc.view)
+    }
+}

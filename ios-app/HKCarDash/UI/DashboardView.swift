@@ -9,6 +9,7 @@ import WidgetKit
 struct DashboardView: View {
     @EnvironmentObject var coordinator: DashCoordinator
     @EnvironmentObject var router: Router
+    @EnvironmentObject var busAlerts: BusAlertManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var now = Date()
@@ -16,6 +17,7 @@ struct DashboardView: View {
     @State private var isEditing = false
     @State private var showEditor = false
     @State private var configuringCardID: UUID?
+    @State private var activeBusAlertTarget: BusAlertTarget?
 
     private let clock = Timer.publish(every: 20, on: .main, in: .common).autoconnect()
 
@@ -88,6 +90,9 @@ struct DashboardView: View {
                     applyCardUpdate(updated)
                 }
                 .environmentObject(coordinator)
+            }
+            .sheet(item: $activeBusAlertTarget) { target in
+                BusAlertSheet(target: target, manager: busAlerts)
             }
         }
     }
@@ -435,7 +440,8 @@ struct DashboardView: View {
                     route: line.params["route"],
                     destName: line.destName,
                     dir: line.params["dir"],
-                    serviceType: line.params["serviceType"])
+                    serviceType: line.params["serviceType"],
+                    stopSeq: line.stopSeq)
             }
             TransitCardView(
                 lines: lines,
@@ -448,8 +454,13 @@ struct DashboardView: View {
                             stopId: stopId,
                             route: line.route,
                             dir: line.dir,
-                            serviceType: line.serviceType)
+                            serviceType: line.serviceType,
+                            stopSeq: line.stopSeq)
                     }
+                },
+                busAlerts: busAlerts,
+                onOpenBusAlert: { target in
+                    activeBusAlertTarget = target
                 })
         case .trafficNews:
             TrafficNewsCardView(incidents: city.trafficIncidents, isCompact: isCompact)

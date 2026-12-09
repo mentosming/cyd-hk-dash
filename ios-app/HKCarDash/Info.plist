@@ -45,6 +45,8 @@
 		<string>iosamap</string>
 		<string>amapuri</string>
 	</array>
+	<key>BusAlertsBaseURL</key>
+	<string>$(BUS_ALERTS_BASE_URL)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
