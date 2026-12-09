@@ -147,12 +147,12 @@ final class KMBStopStore: ObservableObject {
 
     /// Searches KMB stops by Chinese/English/Simplified name or stop ID,
     /// preserving same-name stop pairs as distinct results.
-    func searchStops(query: String, limit: Int = 24) -> [TransitCatalog.KMBStop] {
+    func searchStops(query: String, limit: Int = 24, excluding excludedIDs: Set<String> = []) -> [TransitCatalog.KMBStop] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
         var prefixHits: [TransitCatalog.KMBStop] = []
         var containsHits: [TransitCatalog.KMBStop] = []
-        for s in stops {
+        for s in stops where !excludedIDs.contains(s.id) {
             if s.nameTc.hasPrefix(q) || s.nameEn.localizedCaseInsensitiveHasPrefix(q) {
                 prefixHits.append(s)
             } else if s.nameTc.localizedCaseInsensitiveContains(q)

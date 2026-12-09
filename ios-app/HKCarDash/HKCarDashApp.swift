@@ -94,6 +94,10 @@ final class Router: ObservableObject {
     @Published var tab: Tab = .dashboard
     @Published var mapMode: MapMode = .parking
     @Published var busFocusRequest: BusStopFocusRequest?
+    /// Survives MapHub recreation (tab changes, iPad size-class rebuilds).
+    /// The focus request itself stays until the legacy map consumes it.
+    var appliedBusFocusToken: UUID?
+    var handledBusFocusToken: UUID?
 
     /// Validated public URL routes:
     /// - `hkcardash://tab/<name>` (widget tab tap)
