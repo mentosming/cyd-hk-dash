@@ -214,28 +214,15 @@ struct BusAlertRecord: Codable, Equatable {
     }
 }
 
-// MARK: - Typed APNs Notification Payload Validation
+// MARK: - Canonical Bus Stop Deep Link (`hkcardash://bus/stop?...`)
 
-struct BusAlertNotificationPayload: Equatable {
-    let route: String
+struct BusAlertDeepLink: Equatable {
     let stopId: String
+    let route: String
     let direction: String
     let serviceType: Int
     let stopSequence: Int?
-    let alertId: String
-    let etaAt: Date?
-    let stopName: String?
-    let expiresAt: Date
-
-    enum ParseResult: Equatable {
-        case valid(BusAlertNotificationPayload)
-        case expired(alertId: String)
-        case ignored
-    }
-
-    var etaClockText: String? {
-        etaAt.map { WidgetFormat.clockTimeText($0) }
-    }
+    let alertId: String?
 
     var focusRequest: Router.BusStopFocusRequest {
         Router.BusStopFocusRequest(
@@ -246,66 +233,298 @@ struct BusAlertNotificationPayload: Equatable {
             stopSeq: stopSequence)
     }
 
+    var url: URL? {
+        var comps = URLComponents()
+        comps.scheme = "hkcardash"
+        comps.host = "bus"
+        comps.path = "/stop"
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "stopId", value: stopId),
+            URLQueryItem(name: "route", value: route),
+            URLQueryItem(name: "direction", value: direction),
+            URLQueryItem(name: "serviceType", value: String(serviceType)),
+        ]
+        if let stopSequence {
+            items.append(URLQueryItem(name: "stopSequence", value: String(stopSequence)))
+        }
+        if let alertId {
+            items.append(URLQueryItem(name: "alertId", value: alertId))
+        }
+        comps.queryItems = items
+        return comps.url
+    }
+
+    private static let allowedQueryKeys: Set<String> = [
+        "stopId", "route", "direction", "serviceType", "stopSequence", "alertId",
+    ]
+
+    static func parse(_ raw: String) -> BusAlertDeepLink? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed) else { return nil }
+        return parse(url)
+    }
+
+    static func parse(_ url: URL) -> BusAlertDeepLink? {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              comps.scheme?.lowercased() == "hkcardash",
+              comps.host?.lowercased() == "bus",
+              comps.path == "/stop",
+              comps.user == nil,
+              comps.password == nil,
+              comps.port == nil,
+              comps.fragment == nil,
+              let queryItems = comps.queryItems,
+              !queryItems.isEmpty else {
+            return nil
+        }
+
+        var params: [String: String] = [:]
+        for item in queryItems {
+            guard allowedQueryKeys.contains(item.name),
+                  params[item.name] == nil,
+                  let rawValue = item.value else {
+                return nil
+            }
+            let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            params[item.name] = trimmed
+        }
+
+        guard let rawStopId = params["stopId"]?.uppercased(),
+              BusAlertTarget.isValidKMBStopId(rawStopId),
+              let rawRoute = params["route"]?.uppercased(),
+              BusAlertTarget.isValidKMBRoute(rawRoute),
+              let rawDir = params["direction"]?.uppercased(),
+              rawDir == "O" || rawDir == "I",
+              let rawServiceType = params["serviceType"],
+              let serviceType = parseStrictPositiveIntString(rawServiceType) else {
+            return nil
+        }
+
+        let stopSequence: Int?
+        if let rawSeq = params["stopSequence"] {
+            guard let parsedSeq = parseStrictPositiveIntString(rawSeq) else { return nil }
+            stopSequence = parsedSeq
+        } else {
+            stopSequence = nil
+        }
+
+        let alertId: String?
+        if let rawAlertId = params["alertId"] {
+            guard BusAlertNotificationPayload.isValidUUIDv4(rawAlertId) else { return nil }
+            alertId = rawAlertId.lowercased()
+        } else {
+            alertId = nil
+        }
+
+        return BusAlertDeepLink(
+            stopId: rawStopId,
+            route: rawRoute,
+            direction: rawDir,
+            serviceType: serviceType,
+            stopSequence: stopSequence,
+            alertId: alertId)
+    }
+
+    private static func parseStrictPositiveIntString(_ raw: String) -> Int? {
+        guard !raw.isEmpty,
+              raw.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }),
+              let value = Int(raw),
+              value > 0 else {
+            return nil
+        }
+        return value
+    }
+}
+
+// MARK: - Typed APNs Notification Payload Validation
+
+struct BusAlertNotificationPayload: Equatable {
+    static let expectedVersion = "1"
+    static let expectedType = "bus_arrival_alert"
+
+    let version: String
+    let type: String
+    let route: String
+    let stopId: String
+    let direction: String
+    let serviceType: Int
+    let stopSequence: Int?
+    let alertId: String
+    let etaAt: Date
+    let stopName: String
+    let expiresAt: Date
+    let deepLink: BusAlertDeepLink
+
+    enum ParseResult: Equatable {
+        case valid(BusAlertNotificationPayload)
+        case expired(alertId: String)
+        case malformed
+        case ignored
+    }
+
+    var etaClockText: String {
+        WidgetFormat.clockTimeText(etaAt)
+    }
+
+    var focusRequest: Router.BusStopFocusRequest {
+        deepLink.focusRequest
+    }
+
+    private static let busAlertIndicatorKeys: Set<String> = [
+        "version", "type", "alertId", "stopId", "route", "direction",
+        "serviceType", "stopSequence", "stopName", "etaAt", "expiresAt",
+        "deepLink", "aps",
+    ]
+
+    /// True when the notification payload carries any bus-alert or remote APNs key.
+    /// Non-bus local notifications (such as Sushiro queue alerts) carry none of these keys.
+    static func isBusAlertCandidate(_ userInfo: [AnyHashable: Any]) -> Bool {
+        for key in userInfo.keys {
+            if let keyStr = key as? String, busAlertIndicatorKeys.contains(keyStr) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func isValidUUIDv4(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.count == 36, UUID(uuidString: s) != nil else { return false }
+        let chars = Array(s.lowercased())
+        guard chars[8] == "-", chars[13] == "-", chars[18] == "-", chars[23] == "-" else {
+            return false
+        }
+        guard chars[14] == "4" else { return false }
+        switch chars[19] {
+        case "8", "9", "a", "b":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Parses an ISO 8601 timestamp only when it includes an explicit timezone offset (`Z` or `±HH:MM`/`±HHMM`).
+    static func parseOffsetAwareISO8601(_ raw: String?) -> Date? {
+        guard let raw else { return nil }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, hasExplicitTimezoneOffset(s) else { return nil }
+        return TransitService.parseISO8601(s)
+    }
+
+    private static func hasExplicitTimezoneOffset(_ s: String) -> Bool {
+        if s.hasSuffix("Z") || s.hasSuffix("z") { return true }
+        guard let tIndex = s.firstIndex(where: { $0 == "T" || $0 == "t" }) else { return false }
+        let timePart = s[s.index(after: tIndex)...]
+        guard let signIndex = timePart.lastIndex(where: { $0 == "+" || $0 == "-" }) else {
+            return false
+        }
+        let offset = String(timePart[timePart.index(after: signIndex)...])
+        let digits: String
+        if offset.count == 5, offset[offset.index(offset.startIndex, offsetBy: 2)] == ":" {
+            digits = offset.replacingOccurrences(of: ":", with: "")
+        } else if offset.count == 4 {
+            digits = offset
+        } else {
+            return false
+        }
+        guard digits.count == 4,
+              digits.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }),
+              let hh = Int(digits.prefix(2)),
+              let mm = Int(digits.suffix(2)),
+              hh <= 23, mm <= 59 else {
+            return false
+        }
+        return true
+    }
+
     /// Validates an incoming APNs `userInfo` dictionary strictly against the
-    /// one-shot bus alerts contract. Drops malformed or expired taps safely.
+    /// common one-shot bus alerts provider contract:
+    /// - `version == "1"`, `type == "bus_arrival_alert"`
+    /// - UUIDv4 `alertId`, KMB `stopId`/`route`, `"O"`/`"I"` `direction`
+    /// - positive integer JSON `serviceType` and optional `stopSequence`
+    /// - non-empty `stopName`, offset-aware `etaAt` and `expiresAt`
+    /// - canonical `deepLink` (`hkcardash://bus/stop?...`) matching all payload fields without disagreement
+    /// Returns `.ignored` only for non-bus local notifications (e.g. Sushiro).
     static func parse(userInfo: [AnyHashable: Any], now: Date = Date()) -> ParseResult {
-        guard let rawAlertId = stringValue(userInfo["alertId"]),
-              let parsedUUID = UUID(uuidString: rawAlertId) else {
+        guard isBusAlertCandidate(userInfo) else {
             return .ignored
         }
-        let alertId = parsedUUID.uuidString.lowercased()
+
+        guard let version = stringValue(userInfo["version"]),
+              version == expectedVersion,
+              let type = stringValue(userInfo["type"]),
+              type == expectedType else {
+            return .malformed
+        }
+
+        guard let rawAlertId = stringValue(userInfo["alertId"]),
+              isValidUUIDv4(rawAlertId) else {
+            return .malformed
+        }
+        let alertId = rawAlertId.lowercased()
 
         guard let rawStopId = stringValue(userInfo["stopId"])?.uppercased(),
               BusAlertTarget.isValidKMBStopId(rawStopId) else {
-            return .ignored
+            return .malformed
         }
 
         guard let rawRoute = stringValue(userInfo["route"])?.uppercased(),
               BusAlertTarget.isValidKMBRoute(rawRoute) else {
-            return .ignored
+            return .malformed
         }
 
         guard let rawDir = stringValue(userInfo["direction"])?.uppercased(),
               rawDir == "O" || rawDir == "I" else {
-            return .ignored
+            return .malformed
         }
 
-        guard let serviceType = positiveIntValue(userInfo["serviceType"]) else {
-            return .ignored
+        guard let serviceType = strictPositiveIntValue(userInfo["serviceType"]) else {
+            return .malformed
         }
 
         let stopSequence: Int?
         if let rawSeq = userInfo["stopSequence"], !(rawSeq is NSNull) {
-            guard let parsedSeq = positiveIntValue(rawSeq) else {
-                return .ignored
+            guard let parsedSeq = strictPositiveIntValue(rawSeq) else {
+                return .malformed
             }
             stopSequence = parsedSeq
         } else {
             stopSequence = nil
         }
 
+        guard let stopName = stringValue(userInfo["stopName"]) else {
+            return .malformed
+        }
+
+        guard let rawEta = stringValue(userInfo["etaAt"]),
+              let etaAt = parseOffsetAwareISO8601(rawEta) else {
+            return .malformed
+        }
+
         guard let rawExpires = stringValue(userInfo["expiresAt"]),
-              let expiresAt = TransitService.parseISO8601(rawExpires) else {
-            return .ignored
+              let expiresAt = parseOffsetAwareISO8601(rawExpires) else {
+            return .malformed
+        }
+
+        guard let rawDeepLink = stringValue(userInfo["deepLink"]),
+              let deepLink = BusAlertDeepLink.parse(rawDeepLink),
+              deepLink.stopId == rawStopId,
+              deepLink.route == rawRoute,
+              deepLink.direction == rawDir,
+              deepLink.serviceType == serviceType,
+              deepLink.stopSequence == stopSequence,
+              deepLink.alertId == alertId else {
+            return .malformed
         }
 
         if expiresAt <= now {
             return .expired(alertId: alertId)
         }
 
-        let etaAt: Date?
-        if let rawEta = stringValue(userInfo["etaAt"]) {
-            guard let parsedEta = TransitService.parseISO8601(rawEta) else {
-                return .ignored
-            }
-            etaAt = parsedEta
-        } else {
-            etaAt = nil
-        }
-
-        let stopName = stringValue(userInfo["stopName"])
-
         return .valid(BusAlertNotificationPayload(
+            version: version,
+            type: type,
             route: rawRoute,
             stopId: rawStopId,
             direction: rawDir,
@@ -314,7 +533,8 @@ struct BusAlertNotificationPayload: Equatable {
             alertId: alertId,
             etaAt: etaAt,
             stopName: stopName,
-            expiresAt: expiresAt))
+            expiresAt: expiresAt,
+            deepLink: deepLink))
     }
 
     private static func stringValue(_ raw: Any?) -> String? {
@@ -323,20 +543,16 @@ struct BusAlertNotificationPayload: Equatable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func positiveIntValue(_ raw: Any?) -> Int? {
+    /// Accepts only JSON positive integers (rejects strings, booleans, fractional numbers, and <= 0).
+    private static func strictPositiveIntValue(_ raw: Any?) -> Int? {
         if let i = raw as? Int {
             return i > 0 ? i : nil
         }
         if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
             let d = n.doubleValue
-            guard d.isFinite, floor(d) == d else { return nil }
+            guard d.isFinite, floor(d) == d, d >= 1, d <= Double(Int.max) else { return nil }
             let i = n.intValue
             return i > 0 ? i : nil
-        }
-        if let s = raw as? String {
-            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let i = Int(trimmed), i > 0 else { return nil }
-            return i
         }
         return nil
     }

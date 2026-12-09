@@ -77,7 +77,7 @@ final class BusAlertAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         switch parseResult {
         case .valid, .ignored:
             return [.banner, .list, .sound]
-        case .expired:
+        case .expired, .malformed:
             return []
         }
     }
@@ -98,7 +98,7 @@ final class BusAlertAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
             Task { @MainActor in
                 BusAlertManager.shared.markAlertExpired(alertId: alertId)
             }
-        case .ignored:
+        case .malformed, .ignored:
             break
         }
         completionHandler(Self.foregroundPresentationOptions(for: parseResult))
@@ -122,7 +122,7 @@ final class BusAlertAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
             Task { @MainActor in
                 BusAlertManager.shared.markAlertExpired(alertId: alertId)
             }
-        case .ignored:
+        case .malformed, .ignored:
             break
         }
         completionHandler()

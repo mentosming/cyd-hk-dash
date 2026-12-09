@@ -20,7 +20,7 @@ targets:
     platform: iOS
     sources:
       - path: HKCarDash
-        excludes: [Info.plist, HKCarDash-APNs.entitlements]
+        excludes: [Info.plist, HKCarDash.entitlements, HKCarDash-APNs.entitlements]
       # Shared with the widget extension — one source of truth, no duplication
       - path: Shared
     settings:
@@ -31,16 +31,13 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: 香港有格
         BUS_ALERTS_BASE_URL: ""
+        HKCARDASH_ENTITLEMENTS: HKCarDash/HKCarDash.entitlements
+        CODE_SIGN_ENTITLEMENTS: $(HKCARDASH_ENTITLEMENTS)
       configs:
         Debug:
           APS_ENVIRONMENT: development
         Release:
           APS_ENVIRONMENT: production
-    entitlements:
-      path: HKCarDash/HKCarDash.entitlements
-      properties:
-        com.apple.security.application-groups:
-          - group.com.kmai.hkcardash
     dependencies:
       - target: HKCarDashWidgets
         embed: true

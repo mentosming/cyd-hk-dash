@@ -225,7 +225,6 @@
 		7079FEB49521B1EB163AB83A /* DashCentral.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashCentral.swift; sourceTree = "<group>"; };
 		751495A1E8B59B3C88B9B42E /* BoardPreviewCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardPreviewCards.swift; sourceTree = "<group>"; };
 		75C37A646569DCE7F821B383 /* SushiroWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SushiroWatcher.swift; sourceTree = "<group>"; };
-		772722E9EB549692C8CF9668 /* HKCarDash.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HKCarDash.entitlements; sourceTree = "<group>"; };
 		7D8855091A93CE1F5DBD4FAA /* HKCarDashWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HKCarDashWidgets.swift; sourceTree = "<group>"; };
 		7FEB0AE1F049B60FCBA166B3 /* HKCarDash.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HKCarDash.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		80C61C154FC0EEFBFE8F5007 /* ScreenLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenLayout.swift; sourceTree = "<group>"; };
@@ -412,7 +411,6 @@
 			isa = PBXGroup;
 			children = (
 				9A693A722ABAC48B5688550A /* Assets.xcassets */,
-				772722E9EB549692C8CF9668 /* HKCarDash.entitlements */,
 				5FD60FB433F15A20C05A5FCF /* HKCarDashApp.swift */,
 				23167C1780D98F9939D59AD5 /* sf_pickup.json */,
 				ADAEAF6F1978D66AB7C665F8 /* SFPickup.swift */,
@@ -824,9 +822,10 @@
 				APS_ENVIRONMENT = development;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				BUS_ALERTS_BASE_URL = "";
-				CODE_SIGN_ENTITLEMENTS = HKCarDash/HKCarDash.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(HKCARDASH_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				GENERATE_INFOPLIST_FILE = YES;
+				HKCARDASH_ENTITLEMENTS = HKCarDash/HKCarDash.entitlements;
 				INFOPLIST_FILE = HKCarDash/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "香港有格";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -966,9 +965,10 @@
 				APS_ENVIRONMENT = production;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				BUS_ALERTS_BASE_URL = "";
-				CODE_SIGN_ENTITLEMENTS = HKCarDash/HKCarDash.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(HKCARDASH_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				GENERATE_INFOPLIST_FILE = YES;
+				HKCARDASH_ENTITLEMENTS = HKCarDash/HKCarDash.entitlements;
 				INFOPLIST_FILE = HKCarDash/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "香港有格";
 				LD_RUNPATH_SEARCH_PATHS = (

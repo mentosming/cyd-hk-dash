@@ -39,6 +39,7 @@ struct HKCarDashApp: App {
                     guard scenePhase == .active else { return }
                     BusAlertAppDelegate.attachRouter(router)
                     await busAlerts.registerForRemoteNotificationsIfAlreadyAuthorized()
+                    await busAlerts.reconcileAllAlerts()
                     while !Task.isCancelled {
                         await sushiroWatcher.poll()
                         try? await Task.sleep(nanoseconds: 30 * 1_000_000_000)
@@ -94,11 +95,21 @@ final class Router: ObservableObject {
     @Published var mapMode: MapMode = .parking
     @Published var busFocusRequest: BusStopFocusRequest?
 
-    /// Validated public URL route: `hkcardash://tab/<name>` only.
+    /// Validated public URL routes:
+    /// - `hkcardash://tab/<name>` (widget tab tap)
+    /// - `hkcardash://bus/stop?stopId=...&route=...&direction=...&serviceType=...&stopSequence=...&alertId=...`
     func open(_ url: URL) {
-        guard url.host == "tab", let name = url.pathComponents.last,
-              let t = Tab(rawValue: name) else { return }
-        tab = t
+        guard url.scheme?.lowercased() == "hkcardash" else { return }
+        if url.host?.lowercased() == "tab",
+           let name = url.pathComponents.last,
+           let t = Tab(rawValue: name) {
+            tab = t
+            return
+        }
+        if let busDeepLink = BusAlertDeepLink.parse(url) {
+            openBusStop(request: busDeepLink.focusRequest)
+            return
+        }
     }
 
     /// Typed internal handoff from Today cards or push alerts to the exact KMB stop on the bus map.

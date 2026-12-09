@@ -17,6 +17,7 @@ struct BusAlertBellButton: View {
         let record = manager.record(for: target)
         let isArmed = record?.state == .armed
         let isSending = record?.state == .sending
+        let isUnresolved = manager.pendingArmAttempt(for: target) != nil && !isArmed && !isSending
         let isBusy = manager.isInFlight(for: target)
 
         Button(action: action) {
@@ -26,71 +27,80 @@ struct BusAlertBellButton: View {
                         .controlSize(.mini)
                         .tint(isArmed ? Brand.hkTeal : Brand.kmbRed)
                 } else {
-                    Image(systemName: iconName(isArmed: isArmed, isSending: isSending))
+                    Image(systemName: iconName(isArmed: isArmed, isSending: isSending, isUnresolved: isUnresolved))
                         .font(.system(size: compact ? 11 : 12, weight: .bold))
                 }
-                if !compact || isArmed || isSending {
-                    Text(buttonTitle(record: record, isArmed: isArmed, isSending: isSending))
+                if !compact || isArmed || isSending || isUnresolved {
+                    Text(buttonTitle(record: record, isArmed: isArmed, isSending: isSending, isUnresolved: isUnresolved))
                         .font(Brand.textMedium(compact ? 10 : 12, relativeTo: .caption))
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(foregroundColor(isArmed: isArmed, isSending: isSending))
+            .foregroundStyle(foregroundColor(isArmed: isArmed, isSending: isSending, isUnresolved: isUnresolved))
             .padding(.horizontal, compact ? 7 : 10)
             .padding(.vertical, compact ? 4 : 5)
-            .background(backgroundColor(isArmed: isArmed, isSending: isSending), in: Capsule())
+            .background(backgroundColor(isArmed: isArmed, isSending: isSending, isUnresolved: isUnresolved), in: Capsule())
             .overlay(
                 Capsule().strokeBorder(
-                    borderColor(isArmed: isArmed, isSending: isSending),
+                    borderColor(isArmed: isArmed, isSending: isSending, isUnresolved: isUnresolved),
                     lineWidth: 1)
             )
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel(record: record, isArmed: isArmed, isSending: isSending))
+        .accessibilityLabel(accessibilityLabel(record: record, isArmed: isArmed, isSending: isSending, isUnresolved: isUnresolved))
         .accessibilityHint("開啟單次巴士到站提醒設定")
     }
 
-    private func iconName(isArmed: Bool, isSending: Bool) -> String {
+    private func iconName(isArmed: Bool, isSending: Bool, isUnresolved: Bool) -> String {
         if isArmed { return "bell.fill" }
         if isSending { return "bell.badge.waveform.fill" }
+        if isUnresolved { return "bell.badge" }
         return "bell"
     }
 
-    private func buttonTitle(record: BusAlertRecord?, isArmed: Bool, isSending: Bool) -> String {
+    private func buttonTitle(record: BusAlertRecord?, isArmed: Bool, isSending: Bool, isUnresolved: Bool) -> String {
         if isArmed, let mins = record?.leadMinutes {
             return compact ? "\(mins)分" : "\(mins)分提醒"
         }
         if isSending {
             return "發送中"
         }
+        if isUnresolved {
+            return "待確認"
+        }
         return "提醒"
     }
 
-    private func foregroundColor(isArmed: Bool, isSending: Bool) -> Color {
+    private func foregroundColor(isArmed: Bool, isSending: Bool, isUnresolved: Bool) -> Color {
         if isArmed { return Brand.hkTeal }
-        if isSending { return Brand.meterAmber }
+        if isSending || isUnresolved { return Brand.meterAmber }
         return Brand.kmbRed
     }
 
-    private func backgroundColor(isArmed: Bool, isSending: Bool) -> Color {
+    private func backgroundColor(isArmed: Bool, isSending: Bool, isUnresolved: Bool) -> Color {
         if isArmed { return Brand.hkTealLight }
-        if isSending { return Brand.sunBottom }
+        if isSending || isUnresolved { return Brand.sunBottom }
         return Brand.ivoryCard
     }
 
-    private func borderColor(isArmed: Bool, isSending: Bool) -> Color {
+    private func borderColor(isArmed: Bool, isSending: Bool, isUnresolved: Bool) -> Color {
         if isArmed { return Brand.hkTeal.opacity(0.55) }
-        if isSending { return Brand.meterAmber.opacity(0.6) }
+        if isSending || isUnresolved { return Brand.meterAmber.opacity(0.6) }
         return Brand.stationPinkBorder.opacity(0.65)
     }
 
-    private func accessibilityLabel(record: BusAlertRecord?, isArmed: Bool, isSending: Bool) -> String {
+    private func accessibilityLabel(record: BusAlertRecord?, isArmed: Bool, isSending: Bool, isUnresolved: Bool) -> String {
         let stopPart = target.stopName.isEmpty ? target.stopId : target.stopName
         if isArmed, let mins = record?.leadMinutes {
             return "\(target.route)於\(stopPart)已開啟提前\(mins)分鐘到站提醒"
         }
         if isSending {
             return "\(target.route)於\(stopPart)到站提醒正在發送中"
+        }
+        if isUnresolved {
+            return "\(target.route)於\(stopPart)到站提醒待伺服器確認"
         }
         return "設定\(target.route)於\(stopPart)到站提醒"
     }
@@ -110,12 +120,20 @@ struct BusAlertSheet: View {
         manager.record(for: target)
     }
 
+    private var pendingAttempt: BusAlertManager.PendingArmAttempt? {
+        manager.pendingArmAttempt(for: target)
+    }
+
     private var isConfirmedArmed: Bool {
         record?.state == .armed
     }
 
     private var isSending: Bool {
         record?.state == .sending
+    }
+
+    private var hasUnresolvedAttempt: Bool {
+        pendingAttempt != nil && !isConfirmedArmed && !isSending
     }
 
     private var isInFlight: Bool {
@@ -144,12 +162,15 @@ struct BusAlertSheet: View {
                 }
             }
             .task {
-                if let rec = manager.record(for: target),
-                   let lead = BusAlertLeadMinutes(rawValue: rec.leadMinutes) {
-                    selectedLead = lead
-                }
+                syncSelectedLead()
                 await manager.refreshPermissionStatus()
                 await manager.refreshAlert(for: target)
+                syncSelectedLead()
+            }
+            .onChange(of: manager.pendingArmAttempt(for: target)) { _, newPending in
+                if let newPending {
+                    selectedLead = newPending.leadMinutes
+                }
             }
         }
         .environment(\.colorScheme, .light)
@@ -271,8 +292,8 @@ struct BusAlertSheet: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .disabled(isConfirmedArmed || isSending || isInFlight)
-                    .opacity((isConfirmedArmed || isSending) && !isSelected ? 0.55 : 1)
+                    .disabled(isConfirmedArmed || isSending || hasUnresolvedAttempt || isInFlight)
+                    .opacity((isConfirmedArmed || isSending || hasUnresolvedAttempt) && !isSelected ? 0.55 : 1)
                     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                     .accessibilityLabel("提前\(option.rawValue)分鐘提醒")
                 }
@@ -390,6 +411,78 @@ struct BusAlertSheet: View {
                     .buttonStyle(.plain)
                     .disabled(isInFlight)
                 }
+            } else if hasUnresolvedAttempt, let pending = pendingAttempt {
+                VStack(alignment: .leading, spacing: 10) {
+                    bannerCard(
+                        icon: "questionmark.circle.fill",
+                        tint: Brand.meterAmber,
+                        background: Brand.sunBottom,
+                        title: "未能確認提醒狀態（提前 \(pending.leadMinutes.rawValue) 分鐘）",
+                        message: "上次開啟請求未收到伺服器最終回應。為免重複提醒，已鎖定提前時間，請先重新檢查狀態、以同一設定重試或取消。")
+
+                    Button {
+                        Task { await manager.refreshAlert(for: target) }
+                    } label: {
+                        Label("重新檢查狀態", systemImage: "arrow.clockwise")
+                            .font(Brand.textMedium(14, relativeTo: .subheadline))
+                            .foregroundStyle(Brand.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(Brand.ivoryCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(Brand.inkBorder.opacity(0.45), lineWidth: 1.2)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isInFlight)
+
+                    Button {
+                        Task { await manager.arm(target: target, leadMinutes: pending.leadMinutes) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isInFlight {
+                                ProgressView().controlSize(.small).tint(Brand.ivoryCard)
+                            } else {
+                                Image(systemName: "bell.badge.fill")
+                            }
+                            Text(isInFlight ? "正在重試開啟提醒…" : "重試開啟提醒（\(pending.leadMinutes.rawValue) 分鐘）")
+                                .font(Brand.displayExtraBold(15, relativeTo: .headline))
+                        }
+                        .foregroundStyle(Brand.ivoryCard)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(
+                            manager.isConfigured ? Brand.hkTeal : Brand.inkMuted.opacity(0.45),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Brand.inkBorder.opacity(manager.isConfigured ? 0.85 : 0.25), lineWidth: 1.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!manager.isConfigured || isInFlight)
+
+                    Button {
+                        Task { await manager.cancel(target: target) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "bell.slash")
+                            Text(isInFlight ? "處理中…" : "取消未確認提醒")
+                                .font(Brand.displayExtraBold(15, relativeTo: .headline))
+                        }
+                        .foregroundStyle(Brand.kmbRed)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Brand.ivoryCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Brand.kmbRed.opacity(0.75), lineWidth: 1.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isInFlight)
+                }
             } else {
                 if let rec = record, rec.state.isTerminal {
                     Text(terminalStatusCaption(rec))
@@ -455,6 +548,15 @@ struct BusAlertSheet: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(tint.opacity(0.45), lineWidth: 1.2)
         )
+    }
+
+    private func syncSelectedLead() {
+        if let pending = manager.pendingArmAttempt(for: target) {
+            selectedLead = pending.leadMinutes
+        } else if let rec = manager.record(for: target),
+                  let lead = BusAlertLeadMinutes(rawValue: rec.leadMinutes) {
+            selectedLead = lead
+        }
     }
 
     private func terminalStatusCaption(_ rec: BusAlertRecord) -> String {

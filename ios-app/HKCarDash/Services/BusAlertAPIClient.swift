@@ -60,6 +60,7 @@ enum BusAlertAPIError: Error, Equatable {
     case conflict(state: BusAlertState?, message: String?)
     case validationFailed(message: String?)
     case rateLimited(message: String?)
+    case pushUnavailable(message: String?)
     case upstreamUnavailable(message: String?)
     case notFound
     case httpError(statusCode: Int, message: String?)
@@ -70,7 +71,7 @@ enum BusAlertAPIError: Error, Equatable {
         switch self {
         case .invalidCredentials, .conflict, .validationFailed, .rateLimited, .notFound:
             return true
-        case .upstreamUnavailable, .transportError, .httpError, .invalidResponse, .notConfigured:
+        case .pushUnavailable, .upstreamUnavailable, .transportError, .httpError, .invalidResponse, .notConfigured:
             return false
         }
     }
@@ -96,6 +97,8 @@ enum BusAlertAPIError: Error, Equatable {
         case .rateLimited(let message):
             if let message, !message.isEmpty { return message }
             return "已達同時提醒上限或請求過密，請稍後再試。"
+        case .pushUnavailable:
+            return "推送通知服務暫時未能使用，請稍後重試。"
         case .upstreamUnavailable:
             return "九巴實時資料暫時未能連線，請稍後重試。"
         case .notFound:
@@ -314,6 +317,12 @@ final class BusAlertAPIClient: Sendable {
         case 429:
             return .rateLimited(message: message)
         case 503:
+            let code = (probe?.code ?? probe?.error)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if code == "push_unavailable" {
+                return .pushUnavailable(message: message)
+            }
             return .upstreamUnavailable(message: message)
         default:
             return .httpError(statusCode: statusCode, message: message)
@@ -351,6 +360,7 @@ final class BusAlertAPIClient: Sendable {
     }
 
     private struct ErrorBodyProbe: Decodable {
+        let code: String?
         let error: String?
         let message: String?
         let state: String?

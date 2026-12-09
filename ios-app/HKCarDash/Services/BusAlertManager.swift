@@ -45,6 +45,7 @@ final class BusAlertManager: ObservableObject {
     var isConfigured: Bool { baseURL != nil }
 
     @Published private(set) var alertsByTargetKey: [String: BusAlertRecord] = [:]
+    @Published private(set) var pendingArmAttemptsByTargetKey: [String: PendingArmAttempt] = [:]
     @Published private(set) var permissionStatus: UNAuthorizationStatus = .notDetermined
     @Published private(set) var inFlightTargetKeys: Set<String> = []
     @Published private(set) var lastErrorByTargetKey: [String: String] = [:]
@@ -59,17 +60,41 @@ final class BusAlertManager: ObservableObject {
     private var apnsTokenHex: String?
     private var lastRegisteredTokenHex: String?
     private var lastRegisteredInstallId: String?
-    private var tokenWaiters: [CheckedContinuation<Result<String, Error>, Never>] = []
+    private var tokenWaiters: [UUID: CheckedContinuation<Result<String, Error>, Never>] = [:]
 
-    private struct PendingArmAttempt: Equatable {
+    private var storeEpoch: UInt64 = 0
+    private var targetRevision: [String: UInt64] = [:]
+
+    struct PendingArmAttempt: Codable, Equatable {
         let alertId: String
         let leadMinutes: BusAlertLeadMinutes
     }
-    private var pendingArmAttempts: [String: PendingArmAttempt] = [:]
 
     private struct PersistedStoreEnvelope: Codable {
         let installId: String
         let alerts: [String: BusAlertRecord]
+        let pendingArmAttempts: [String: PendingArmAttempt]
+
+        init(
+            installId: String,
+            alerts: [String: BusAlertRecord],
+            pendingArmAttempts: [String: PendingArmAttempt] = [:]
+        ) {
+            self.installId = installId
+            self.alerts = alerts
+            self.pendingArmAttempts = pendingArmAttempts
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case installId, alerts, pendingArmAttempts
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.installId = try c.decode(String.self, forKey: .installId)
+            self.alerts = try c.decodeIfPresent([String: BusAlertRecord].self, forKey: .alerts) ?? [:]
+            self.pendingArmAttempts = try c.decodeIfPresent([String: PendingArmAttempt].self, forKey: .pendingArmAttempts) ?? [:]
+        }
     }
     private static let persistedAlertsKey = "busAlertsActiveRecordsV1"
 
@@ -128,6 +153,10 @@ final class BusAlertManager: ObservableObject {
         return rec.state == .armed && !rec.isEffectivelyExpired(now: now)
     }
 
+    func pendingArmAttempt(for target: BusAlertTarget) -> PendingArmAttempt? {
+        pendingArmAttemptsByTargetKey[target.canonicalKey]
+    }
+
     func isInFlight(for target: BusAlertTarget) -> Bool {
         inFlightTargetKeys.contains(target.canonicalKey)
     }
@@ -166,7 +195,7 @@ final class BusAlertManager: ObservableObject {
         apnsTokenHex = normalized
         hasLiveAPNsToken = true
 
-        let waiters = tokenWaiters
+        let waiters = Array(tokenWaiters.values)
         tokenWaiters.removeAll()
         for waiter in waiters {
             waiter.resume(returning: .success(normalized))
@@ -191,7 +220,7 @@ final class BusAlertManager: ObservableObject {
 
     func didFailToRegisterForRemoteNotifications(_ error: Error) {
         let detail = error.localizedDescription
-        let waiters = tokenWaiters
+        let waiters = Array(tokenWaiters.values)
         tokenWaiters.removeAll()
         for waiter in waiters {
             waiter.resume(returning: .failure(TokenError.registrationFailed(detail)))
@@ -214,6 +243,7 @@ final class BusAlertManager: ObservableObject {
         let key = target.canonicalKey
         guard !inFlightTargetKeys.contains(key) else { return }
         inFlightTargetKeys.insert(key)
+        bumpRevision(for: key)
         lastErrorByTargetKey.removeValue(forKey: key)
         defer { inFlightTargetKeys.remove(key) }
 
@@ -254,7 +284,7 @@ final class BusAlertManager: ObservableObject {
         }
         var creds = loaded.credentials
         if loaded.wasCreated {
-            // Keychain was empty or lost — never keep stale alerts from a prior installation.
+            // Keychain was empty or lost — never keep stale alerts or pending attempts from a prior installation.
             clearLocalAlerts()
         }
 
@@ -267,7 +297,6 @@ final class BusAlertManager: ObservableObject {
             } catch BusAlertAPIError.invalidCredentials {
                 // Server rejected this installId/secret pair -> rotate cleanly once.
                 clearLocalAlerts()
-                pendingArmAttempts.removeValue(forKey: key)
                 guard let rotated = credentialStore.rotate() else {
                     lastErrorByTargetKey[key] = BusAlertAPIError.invalidCredentials.userMessage
                     return
@@ -293,13 +322,61 @@ final class BusAlertManager: ObservableObject {
             }
         }
 
-        // 5. Generate UUIDv4 alertId once per arm attempt and reuse across transient retries.
+        // 5. Reconcile any unresolved pending attempt before generating a new alertId or changing lead,
+        //    and persist the chosen (alertId, leadMinutes) BEFORE issuing PUT for crash safety.
         let alertId: String
-        if let existingAttempt = pendingArmAttempts[key], existingAttempt.leadMinutes == leadMinutes {
-            alertId = existingAttempt.alertId
+        if let existingAttempt = pendingArmAttemptsByTargetKey[key] {
+            if existingAttempt.leadMinutes == leadMinutes {
+                alertId = existingAttempt.alertId
+                persistAlerts(installId: creds.installId)
+            } else {
+                // Reconcile pending alertId via GET before creating a new id or changing lead.
+                do {
+                    let serverRecord = try await client.getAlert(credentials: creds, alertId: existingAttempt.alertId)
+                    pendingArmAttemptsByTargetKey.removeValue(forKey: key)
+                    alertsByTargetKey[key] = serverRecord
+                    bumpRevision(for: key)
+                    persistAlerts(installId: creds.installId)
+                    if (serverRecord.state.isActive && !serverRecord.isEffectivelyExpired()) || serverRecord.state == .sent {
+                        if serverRecord.state.isActive {
+                            lastErrorByTargetKey[key] = "伺服器已有進行中嘅提醒（提前 \(serverRecord.leadMinutes) 分鐘），請先取消再更改時間。"
+                        }
+                        return
+                    }
+                    // Confirmed terminal (.cancelled / .expired / .failed): safe to allocate fresh alertId.
+                    let freshId = UUID().uuidString.lowercased()
+                    pendingArmAttemptsByTargetKey[key] = PendingArmAttempt(alertId: freshId, leadMinutes: leadMinutes)
+                    bumpRevision(for: key)
+                    persistAlerts(installId: creds.installId)
+                    alertId = freshId
+                } catch BusAlertAPIError.notFound {
+                    // Server confirmed pending alertId does not exist; clear pending without overwriting unrelated records.
+                    pendingArmAttemptsByTargetKey.removeValue(forKey: key)
+                    if alertsByTargetKey[key]?.id.lowercased() == existingAttempt.alertId.lowercased() {
+                        alertsByTargetKey.removeValue(forKey: key)
+                    }
+                    let freshId = UUID().uuidString.lowercased()
+                    pendingArmAttemptsByTargetKey[key] = PendingArmAttempt(alertId: freshId, leadMinutes: leadMinutes)
+                    bumpRevision(for: key)
+                    persistAlerts(installId: creds.installId)
+                    alertId = freshId
+                } catch BusAlertAPIError.invalidCredentials {
+                    handleLostCredentials(clearKeychain: true)
+                    lastErrorByTargetKey[key] = BusAlertAPIError.invalidCredentials.userMessage
+                    return
+                } catch let err as BusAlertAPIError {
+                    lastErrorByTargetKey[key] = err.userMessage
+                    return
+                } catch {
+                    lastErrorByTargetKey[key] = BusAlertAPIError.transportError(error.localizedDescription).userMessage
+                    return
+                }
+            }
         } else {
             let freshId = UUID().uuidString.lowercased()
-            pendingArmAttempts[key] = PendingArmAttempt(alertId: freshId, leadMinutes: leadMinutes)
+            pendingArmAttemptsByTargetKey[key] = PendingArmAttempt(alertId: freshId, leadMinutes: leadMinutes)
+            bumpRevision(for: key)
+            persistAlerts(installId: creds.installId)
             alertId = freshId
         }
 
@@ -310,8 +387,9 @@ final class BusAlertManager: ObservableObject {
                 alertId: alertId,
                 target: target,
                 leadMinutes: leadMinutes)
-            pendingArmAttempts.removeValue(forKey: key)
+            pendingArmAttemptsByTargetKey.removeValue(forKey: key)
             alertsByTargetKey[key] = record
+            bumpRevision(for: key)
             persistAlerts(installId: creds.installId)
             if record.state != .armed {
                 lastErrorByTargetKey[key] = "伺服器回報提醒狀態為「\(stateDisplayText(record.state))」。"
@@ -319,29 +397,34 @@ final class BusAlertManager: ObservableObject {
         } catch let err as BusAlertAPIError {
             if err == .invalidCredentials {
                 handleLostCredentials(clearKeychain: true)
-                pendingArmAttempts.removeValue(forKey: key)
             } else if err.isDefinitiveArmError {
-                pendingArmAttempts.removeValue(forKey: key)
+                pendingArmAttemptsByTargetKey.removeValue(forKey: key)
                 if case .conflict(let serverState, _) = err, let serverState, let existing = alertsByTargetKey[key] {
                     alertsByTargetKey[key] = replacingState(existing, with: serverState)
-                    persistAlerts(installId: creds.installId)
                 }
+                bumpRevision(for: key)
+                persistAlerts(installId: creds.installId)
             }
+            // Non-definitive errors (503/transport/invalidResponse) keep pendingArmAttemptsByTargetKey[key] persisted.
             lastErrorByTargetKey[key] = err.userMessage
         } catch {
-            // Non-definitive transport error: keep pendingArmAttempts[key] for idempotent retry.
+            // Non-definitive transport error: keep pendingArmAttemptsByTargetKey[key] persisted for safe reconciliation/retry.
             lastErrorByTargetKey[key] = BusAlertAPIError.transportError(error.localizedDescription).userMessage
         }
     }
 
-    // MARK: - Cancel Alert (Faithful 409 & Lost Credentials Handling)
+    // MARK: - Cancel Alert (Faithful 409, Pending Unknown Path, & Lost Credentials Handling)
 
     func cancel(target: BusAlertTarget) async {
         let key = target.canonicalKey
         guard !inFlightTargetKeys.contains(key) else { return }
-        guard let existing = alertsByTargetKey[key] else { return }
+
+        let pending = pendingArmAttemptsByTargetKey[key]
+        let existing = alertsByTargetKey[key]
+        guard let alertId = pending?.alertId ?? existing?.id else { return }
 
         inFlightTargetKeys.insert(key)
+        bumpRevision(for: key)
         lastErrorByTargetKey.removeValue(forKey: key)
         defer { inFlightTargetKeys.remove(key) }
 
@@ -358,23 +441,38 @@ final class BusAlertManager: ObservableObject {
         }
 
         do {
-            let finalState = try await client.cancelAlert(credentials: creds, alertId: existing.id)
-            alertsByTargetKey[key] = replacingState(existing, with: finalState)
+            let finalState = try await client.cancelAlert(credentials: creds, alertId: alertId)
+            if pendingArmAttemptsByTargetKey[key]?.alertId.lowercased() == alertId.lowercased() {
+                pendingArmAttemptsByTargetKey.removeValue(forKey: key)
+            }
+            if let existing, existing.id.lowercased() == alertId.lowercased() {
+                alertsByTargetKey[key] = replacingState(existing, with: finalState)
+            }
+            bumpRevision(for: key)
             persistAlerts(installId: creds.installId)
         } catch let err as BusAlertAPIError {
             switch err {
             case .conflict(let serverState, _):
                 // 409 during `sending` or terminal state: NEVER claim cancellation!
-                if let serverState {
-                    alertsByTargetKey[key] = replacingState(existing, with: serverState)
-                    persistAlerts(installId: creds.installId)
-                } else if let refreshed = try? await client.getAlert(credentials: creds, alertId: existing.id) {
-                    alertsByTargetKey[key] = refreshed
-                    persistAlerts(installId: creds.installId)
+                if pendingArmAttemptsByTargetKey[key]?.alertId.lowercased() == alertId.lowercased() {
+                    pendingArmAttemptsByTargetKey.removeValue(forKey: key)
                 }
+                if let serverState, let existing, existing.id.lowercased() == alertId.lowercased() {
+                    alertsByTargetKey[key] = replacingState(existing, with: serverState)
+                } else if let refreshed = try? await client.getAlert(credentials: creds, alertId: alertId) {
+                    alertsByTargetKey[key] = refreshed
+                }
+                bumpRevision(for: key)
+                persistAlerts(installId: creds.installId)
                 lastErrorByTargetKey[key] = err.userMessage
             case .notFound:
-                alertsByTargetKey.removeValue(forKey: key)
+                if pendingArmAttemptsByTargetKey[key]?.alertId.lowercased() == alertId.lowercased() {
+                    pendingArmAttemptsByTargetKey.removeValue(forKey: key)
+                }
+                if alertsByTargetKey[key]?.id.lowercased() == alertId.lowercased() {
+                    alertsByTargetKey.removeValue(forKey: key)
+                }
+                bumpRevision(for: key)
                 persistAlerts(installId: creds.installId)
             case .invalidCredentials:
                 handleLostCredentials(clearKeychain: true)
@@ -387,53 +485,105 @@ final class BusAlertManager: ObservableObject {
         }
     }
 
-    // MARK: - Reconcile Alert Status from Server
+    // MARK: - Reconcile Alert Status from Server (Race-Safe Against Cancel / Sent / Arm)
 
     func refreshAlert(for target: BusAlertTarget) async {
-        let key = target.canonicalKey
-        guard !inFlightTargetKeys.contains(key),
-              let existing = alertsByTargetKey[key],
-              existing.state.isActive,
-              let client = apiClient else { return }
+        await reconcileTarget(key: target.canonicalKey)
+    }
+
+    /// Safely reconciles all unresolved pending attempts and active alerts (e.g. on app foreground).
+    func reconcileAllAlerts() async {
+        guard isConfigured else { return }
+        let keys = Set(pendingArmAttemptsByTargetKey.keys)
+            .union(alertsByTargetKey.filter { $0.value.state.isActive }.keys)
+        for key in keys {
+            await reconcileTarget(key: key)
+        }
+    }
+
+    private func reconcileTarget(key: String) async {
+        guard !inFlightTargetKeys.contains(key), let client = apiClient else { return }
+
+        let alertIdToCheck: String
+        if let pending = pendingArmAttemptsByTargetKey[key] {
+            alertIdToCheck = pending.alertId
+        } else if let existing = alertsByTargetKey[key], existing.state.isActive {
+            alertIdToCheck = existing.id
+        } else {
+            return
+        }
 
         guard let creds = credentialStore.loadExisting() else {
             handleLostCredentials(clearKeychain: false)
             return
         }
 
+        let startEpoch = storeEpoch
+        let startRev = targetRevision[key] ?? 0
+
         do {
-            let latest = try await client.getAlert(credentials: creds, alertId: existing.id)
+            let latest = try await client.getAlert(credentials: creds, alertId: alertIdToCheck)
+            // Discard stale GET if store reset, target mutated (cancel/sent/arm), or an action is now in flight.
+            guard storeEpoch == startEpoch,
+                  (targetRevision[key] ?? 0) == startRev,
+                  !inFlightTargetKeys.contains(key) else {
+                return
+            }
+            // Never regress an already-terminal local state for the same alert back to active.
+            if let current = alertsByTargetKey[key],
+               current.id.lowercased() == latest.id.lowercased(),
+               current.state.isTerminal,
+               latest.state.isActive {
+                return
+            }
+            if pendingArmAttemptsByTargetKey[key]?.alertId.lowercased() == alertIdToCheck.lowercased() {
+                pendingArmAttemptsByTargetKey.removeValue(forKey: key)
+            }
             alertsByTargetKey[key] = latest
+            lastErrorByTargetKey.removeValue(forKey: key)
             persistAlerts(installId: creds.installId)
         } catch BusAlertAPIError.notFound {
-            alertsByTargetKey.removeValue(forKey: key)
+            guard storeEpoch == startEpoch,
+                  (targetRevision[key] ?? 0) == startRev,
+                  !inFlightTargetKeys.contains(key) else {
+                return
+            }
+            if pendingArmAttemptsByTargetKey[key]?.alertId.lowercased() == alertIdToCheck.lowercased() {
+                pendingArmAttemptsByTargetKey.removeValue(forKey: key)
+            }
+            if alertsByTargetKey[key]?.id.lowercased() == alertIdToCheck.lowercased() {
+                alertsByTargetKey.removeValue(forKey: key)
+            }
+            lastErrorByTargetKey.removeValue(forKey: key)
             persistAlerts(installId: creds.installId)
         } catch BusAlertAPIError.invalidCredentials {
+            guard storeEpoch == startEpoch else { return }
             handleLostCredentials(clearKeychain: true)
             lastErrorByTargetKey[key] = BusAlertAPIError.invalidCredentials.userMessage
         } catch {
-            // Keep existing record on transient network failure; expiry check still applies truthfully.
+            // Keep existing / pending record on transient network failure; expiry check still applies truthfully.
         }
     }
 
     // MARK: - Private Helpers
 
+    private func bumpRevision(for key: String) {
+        targetRevision[key] = (targetRevision[key] ?? 0) &+ 1
+    }
+
     private func obtainAPNsToken() async -> Result<String, Error> {
         if let existing = apnsTokenHex, !existing.isEmpty {
             return .success(existing)
         }
+        let waiterId = UUID()
         return await withCheckedContinuation { continuation in
-            tokenWaiters.append(continuation)
+            tokenWaiters[waiterId] = continuation
             pushSystem.registerForRemoteNotifications()
             let timeout = tokenTimeoutNanoseconds
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: timeout)
-                guard let self, !self.tokenWaiters.isEmpty else { return }
-                let pending = self.tokenWaiters
-                self.tokenWaiters.removeAll()
-                for waiter in pending {
-                    waiter.resume(returning: .failure(TokenError.timedOut))
-                }
+                guard let self, let waiter = self.tokenWaiters.removeValue(forKey: waiterId) else { return }
+                waiter.resume(returning: .failure(TokenError.timedOut))
             }
         }
     }
@@ -448,17 +598,27 @@ final class BusAlertManager: ObservableObject {
     }
 
     private func clearLocalAlerts() {
+        storeEpoch &+= 1
+        targetRevision.removeAll()
         alertsByTargetKey.removeAll()
+        pendingArmAttemptsByTargetKey.removeAll()
         defaults.removeObject(forKey: Self.persistedAlertsKey)
     }
 
     private func updateAlertState(alertId: String, newState: BusAlertState) {
         let normId = alertId.lowercased()
-        guard let entry = alertsByTargetKey.first(where: { $0.value.id.lowercased() == normId }) else {
-            return
+        var mutated = false
+        if let pendingEntry = pendingArmAttemptsByTargetKey.first(where: { $0.value.alertId.lowercased() == normId }) {
+            pendingArmAttemptsByTargetKey.removeValue(forKey: pendingEntry.key)
+            bumpRevision(for: pendingEntry.key)
+            mutated = true
         }
-        alertsByTargetKey[entry.key] = replacingState(entry.value, with: newState)
-        if let creds = credentialStore.loadExisting() {
+        if let entry = alertsByTargetKey.first(where: { $0.value.id.lowercased() == normId }) {
+            alertsByTargetKey[entry.key] = replacingState(entry.value, with: newState)
+            bumpRevision(for: entry.key)
+            mutated = true
+        }
+        if mutated, let creds = credentialStore.loadExisting() {
             persistAlerts(installId: creds.installId)
         }
     }
@@ -484,15 +644,19 @@ final class BusAlertManager: ObservableObject {
             defaults.removeObject(forKey: Self.persistedAlertsKey)
             return
         }
-        // Keep only non-expired active alerts on launch.
+        // Keep non-expired active alerts and unresolved pending attempts across app relaunch.
         let now = Date()
         alertsByTargetKey = envelope.alerts.filter { _, rec in
             rec.state.isActive && !rec.isEffectivelyExpired(now: now)
         }
+        pendingArmAttemptsByTargetKey = envelope.pendingArmAttempts
     }
 
     private func persistAlerts(installId: String) {
-        let envelope = PersistedStoreEnvelope(installId: installId, alerts: alertsByTargetKey)
+        let envelope = PersistedStoreEnvelope(
+            installId: installId,
+            alerts: alertsByTargetKey,
+            pendingArmAttempts: pendingArmAttemptsByTargetKey)
         if let data = try? JSONEncoder().encode(envelope) {
             defaults.set(data, forKey: Self.persistedAlertsKey)
         }
