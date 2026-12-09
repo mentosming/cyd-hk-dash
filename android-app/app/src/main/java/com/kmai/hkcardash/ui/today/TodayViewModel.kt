@@ -8,17 +8,23 @@ import com.kmai.hkcardash.data.kmb.KmbEtaSnapshot
 import com.kmai.hkcardash.data.kmb.KmbRouteOption
 import com.kmai.hkcardash.data.kmb.KmbRouteStop
 import com.kmai.hkcardash.data.kmb.KmbSelection
+import com.kmai.hkcardash.data.kmb.KmbStopEtaSnapshot
+import com.kmai.hkcardash.data.kmb.KmbStopInfo
+import com.kmai.hkcardash.data.kmb.KmbStopRouteEta
 import com.kmai.hkcardash.data.store.KmbPreferencesStore
 import com.kmai.hkcardash.data.store.PersistedKmbState
 import com.kmai.hkcardash.domain.EtaEvaluator
 import com.kmai.hkcardash.domain.EvaluatedEta
 import com.kmai.hkcardash.domain.Freshness
+import com.kmai.hkcardash.domain.HkGeo
 import com.kmai.hkcardash.domain.KmbDeepLink
 import com.kmai.hkcardash.domain.KmbDemoFixtures
+import com.kmai.hkcardash.domain.NearbyKmbStop
 import com.kmai.hkcardash.widget.KmbWidgetUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 data class PickerUiState(
     val isOpen: Boolean = false,
@@ -96,7 +103,113 @@ data class RouteDirectoryEntry(
     val variantCount: Int,
 )
 
+enum class AppDestination {
+    TODAY,
+    MAP,
+}
+
+data class MapCameraRequest(
+    val lat: Double,
+    val lng: Double,
+    val zoom: Double = HkGeo.DEFAULT_HK_ZOOM,
+    val requestId: Long,
+)
+
+data class BusMapUiState(
+    val isLoadingDirectory: Boolean = false,
+    val directoryError: String? = null,
+    val allStops: List<KmbStopInfo> = emptyList(),
+    val allRoutes: List<KmbRouteOption> = emptyList(),
+    val searchQuery: String = "",
+    val cameraCenterLat: Double = HkGeo.DEFAULT_HK_CENTER.lat,
+    val cameraCenterLng: Double = HkGeo.DEFAULT_HK_CENTER.lng,
+    val cameraRequest: MapCameraRequest? = null,
+    val selectedStop: KmbStopInfo? = null,
+    val isLoadingStopEta: Boolean = false,
+    val stopEtaError: String? = null,
+    val stopEtaSnapshot: KmbStopEtaSnapshot? = null,
+    val inspectedRouteCode: String? = null,
+    val inspectedDirection: KmbRouteOption? = null,
+    val isLoadingRouteStops: Boolean = false,
+    val routeStopsError: String? = null,
+    val routeStops: List<KmbRouteStop> = emptyList(),
+    val pinnedFeedbackMessage: String? = null,
+) {
+    val nearbyStops: List<NearbyKmbStop>
+        get() = HkGeo.findNearbyStops(
+            allStops = allStops,
+            centerLat = cameraCenterLat,
+            centerLng = cameraCenterLng,
+            maxCount = MAX_MAP_NEARBY_MARKERS,
+        )
+
+    val matchingRoutes: List<RouteDirectoryEntry>
+        get() {
+            val q = searchQuery.trim()
+            if (q.isEmpty()) return emptyList()
+            val grouped = LinkedHashMap<String, MutableList<KmbRouteOption>>()
+            for (opt in allRoutes) {
+                grouped.getOrPut(opt.route.uppercase()) { mutableListOf() }.add(opt)
+            }
+            return grouped.entries.mapNotNull { (_, variants) ->
+                val primary = variants.firstOrNull { it.normalizedBound == "O" && it.serviceType == "1" }
+                    ?: variants.first()
+                val matches = primary.route.contains(q, ignoreCase = true) ||
+                    variants.any {
+                        it.origTc.contains(q, ignoreCase = true) ||
+                            it.destTc.contains(q, ignoreCase = true) ||
+                            it.origEn.contains(q, ignoreCase = true) ||
+                            it.destEn.contains(q, ignoreCase = true)
+                    }
+                if (!matches) {
+                    null
+                } else {
+                    RouteDirectoryEntry(
+                        route = primary.route,
+                        summaryOrigTc = primary.origTc,
+                        summaryDestTc = primary.destTc,
+                        variantCount = variants.size,
+                    )
+                }
+            }.take(24)
+        }
+
+    val matchingStops: List<NearbyKmbStop>
+        get() {
+            val q = searchQuery.trim()
+            if (q.isEmpty()) return emptyList()
+            return allStops.asSequence()
+                .filter { stop ->
+                    stop.nameTc.contains(q, ignoreCase = true) ||
+                        stop.nameEn.contains(q, ignoreCase = true) ||
+                        stop.stopId.contains(q, ignoreCase = true)
+                }
+                .map { stop ->
+                    val dist = if (stop.lat != null && stop.lng != null) {
+                        HkGeo.haversineMeters(cameraCenterLat, cameraCenterLng, stop.lat, stop.lng)
+                    } else {
+                        Double.MAX_VALUE
+                    }
+                    NearbyKmbStop(stop = stop, distanceMeters = dist)
+                }
+                .sortedBy { it.distanceMeters }
+                .take(30)
+                .toList()
+        }
+
+    val directionsForInspectedRoute: List<KmbRouteOption>
+        get() {
+            val code = inspectedRouteCode ?: return emptyList()
+            return allRoutes.filter { it.route.equals(code, ignoreCase = true) }
+        }
+
+    companion object {
+        const val MAX_MAP_NEARBY_MARKERS = 80
+    }
+}
+
 data class TodayUiState(
+    val activeDestination: AppDestination = AppDestination.TODAY,
     val persistedSelection: KmbSelection? = null,
     val persistedLiveSnapshot: KmbEtaSnapshot? = null,
     val isDemoMode: Boolean = false,
@@ -105,6 +218,7 @@ data class TodayUiState(
     val lastErrorMessage: String? = null,
     val nowEpochMillis: Long = System.currentTimeMillis(),
     val picker: PickerUiState = PickerUiState(),
+    val busMap: BusMapUiState = BusMapUiState(),
 ) {
     val activeSnapshot: KmbEtaSnapshot?
         get() = if (isDemoMode) demoSnapshot else persistedLiveSnapshot
@@ -129,6 +243,71 @@ internal fun shouldRefreshOnVisible(
     return EtaEvaluator.evaluate(liveSnapshot, nowEpochMillis).freshness != Freshness.FRESH
 }
 
+internal fun BusMapUiState.transitionSelectedStop(
+    stop: KmbStopInfo,
+    moveCamera: Boolean,
+    cameraRequest: MapCameraRequest?,
+    clearSearchQuery: Boolean = false,
+): BusMapUiState {
+    val matchingSnapshot = matchingStopEtaSnapshot(selectedStop = stop, snapshot = stopEtaSnapshot)
+    return copy(
+        searchQuery = if (clearSearchQuery) "" else searchQuery,
+        selectedStop = stop,
+        isLoadingStopEta = false,
+        stopEtaError = null,
+        stopEtaSnapshot = matchingSnapshot,
+        cameraCenterLat = if (moveCamera && stop.lat != null) stop.lat else cameraCenterLat,
+        cameraCenterLng = if (moveCamera && stop.lng != null) stop.lng else cameraCenterLng,
+        cameraRequest = cameraRequest,
+        pinnedFeedbackMessage = null,
+    )
+}
+
+internal fun matchingStopEtaSnapshot(
+    selectedStop: KmbStopInfo?,
+    snapshot: KmbStopEtaSnapshot?,
+): KmbStopEtaSnapshot? {
+    val selectedStopId = selectedStop?.stopId?.trim().orEmpty()
+    if (selectedStopId.isEmpty() || snapshot == null) return null
+    return snapshot.takeIf { it.stopId.trim() == selectedStopId }
+}
+
+internal fun shouldApplyStopEtaResult(
+    currentSelectedStopId: String?,
+    targetStopId: String,
+    currentSelectionGeneration: Long,
+    expectedSelectionGeneration: Long,
+    currentRequestId: Long,
+    requestId: Long,
+): Boolean =
+    currentSelectedStopId == targetStopId &&
+        currentSelectionGeneration == expectedSelectionGeneration &&
+        currentRequestId == requestId
+
+internal fun canApplyLateStopResolution(
+    currentSelectedStopId: String?,
+    targetStopId: String,
+    currentGeneration: Long,
+    targetGeneration: Long,
+): Boolean =
+    currentSelectedStopId == targetStopId &&
+        currentGeneration == targetGeneration
+
+internal fun canPinStopRouteToToday(
+    stopRoute: KmbStopRouteEta,
+    stop: KmbStopInfo,
+    currentSelectedStop: KmbStopInfo?,
+    currentStopEtaSnapshot: KmbStopEtaSnapshot?,
+): Boolean {
+    val routeStopId = stopRoute.stopId.trim()
+    val stopId = stop.stopId.trim()
+    if (routeStopId.isEmpty() || stopId.isEmpty()) return false
+    if (routeStopId != stopId) return false
+    if (currentSelectedStop?.stopId?.trim() != stopId) return false
+    if (currentStopEtaSnapshot?.stopId?.trim() != stopId) return false
+    return true
+}
+
 class TodayViewModel(application: Application) : AndroidViewModel(application) {
     private val store = KmbPreferencesStore(application)
     private val api = KmbApiClient()
@@ -143,6 +322,12 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     private var routesJob: Job? = null
     private var stopsJob: Job? = null
     private var deepLinkJob: Job? = null
+    private var mapDirectoryJob: Job? = null
+    private var mapStopEtaJob: Job? = null
+    private var mapRouteStopsJob: Job? = null
+    private val cameraRequestCounter = AtomicLong(1L)
+    private val stopSelectionGeneration = AtomicLong(0L)
+    private val stopEtaRequestCounter = AtomicLong(0L)
 
     init {
         observePersistence()
@@ -204,6 +389,20 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                     if (selection != null && !state.isDemoMode && !isRefreshInFlight(state)) {
                         refreshLiveEta(selection)
                     }
+                    val mapSelectionGen = stopSelectionGeneration.get()
+                    val latestState = _uiState.value
+                    val selectedMapStop = latestState.busMap.selectedStop
+                    if (
+                        latestState.activeDestination == AppDestination.MAP &&
+                        selectedMapStop != null &&
+                        !latestState.busMap.isLoadingStopEta &&
+                        mapSelectionGen == stopSelectionGeneration.get()
+                    ) {
+                        fetchMapStopEta(
+                            stopId = selectedMapStop.stopId,
+                            expectedGeneration = mapSelectionGen,
+                        )
+                    }
                 }
             }
         }
@@ -224,6 +423,7 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
             // Wait for the first DataStore emission on cold start before deciding
             // whether a persisted selection exists or the picker should open.
             initialPersistenceLoaded.await()
+            _uiState.update { it.copy(activeDestination = AppDestination.TODAY) }
 
             if (payload.openPicker) {
                 openPicker()
@@ -501,6 +701,14 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
             destTc = option.destTc,
             destEn = option.destEn,
         )
+        commitSelectionToToday(selection = selection, closePicker = true, feedbackMessage = null)
+    }
+
+    private fun commitSelectionToToday(
+        selection: KmbSelection,
+        closePicker: Boolean,
+        feedbackMessage: String?,
+    ) {
         // Cancel any previous in-flight refresh or selection commit BEFORE writing the new selection.
         stopsJob?.cancel()
         refreshJob?.cancel()
@@ -515,12 +723,605 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                     demoSnapshot = null,
                     isRefreshing = false,
                     lastErrorMessage = null,
-                    picker = it.picker.copy(isOpen = false),
+                    picker = if (closePicker) it.picker.copy(isOpen = false) else it.picker,
+                    busMap = if (feedbackMessage != null) {
+                        it.busMap.copy(pinnedFeedbackMessage = feedbackMessage)
+                    } else {
+                        it.busMap
+                    },
                 )
             }
             refreshLiveEta(selection)
         }
     }
+
+    // MARK: Navigation & Bus Map
+
+    fun selectDestination(destination: AppDestination) {
+        _uiState.update {
+            it.copy(
+                activeDestination = destination,
+                busMap = it.busMap.copy(pinnedFeedbackMessage = null),
+            )
+        }
+        if (destination == AppDestination.MAP) {
+            ensureMapDirectoryLoaded(forceRefresh = false)
+        }
+    }
+
+    fun openStopOnMapFromToday() {
+        val state = _uiState.value
+        val selection = state.activeSelection
+        _uiState.update {
+            it.copy(
+                activeDestination = AppDestination.MAP,
+                busMap = it.busMap.copy(pinnedFeedbackMessage = null),
+            )
+        }
+
+        // Demo fixture uses a synthetic stop ID; open map and filter by its route instead.
+        if (selection == null || state.isDemoMode || selection.stopId.startsWith("DEMO_")) {
+            ensureMapDirectoryLoaded(forceRefresh = false)
+            if (selection != null) {
+                updateMapSearchQuery(selection.route)
+            }
+            return
+        }
+
+        val targetStopId = selection.stopId.trim()
+        val cached = api.cachedStop(targetStopId)
+            ?: state.busMap.allStops.firstOrNull { it.stopId == targetStopId }
+        val placeholderStop = cached ?: KmbStopInfo(
+            stopId = targetStopId,
+            nameTc = selection.stopNameTc,
+            nameEn = selection.stopNameEn,
+        )
+
+        val targetGeneration = stopSelectionGeneration.incrementAndGet()
+        mapStopEtaJob?.cancel()
+        mapStopEtaJob = null
+
+        _uiState.update { current ->
+            val camReq = if (placeholderStop.lat != null && placeholderStop.lng != null) {
+                nextCameraRequest(placeholderStop.lat, placeholderStop.lng, zoom = 16.6)
+            } else {
+                current.busMap.cameraRequest
+            }
+            current.copy(
+                busMap = current.busMap.transitionSelectedStop(
+                    stop = placeholderStop,
+                    moveCamera = true,
+                    cameraRequest = camReq,
+                    clearSearchQuery = true,
+                )
+            )
+        }
+
+        fetchMapStopEta(stopId = targetStopId, expectedGeneration = targetGeneration)
+
+        mapDirectoryJob?.cancel()
+        mapDirectoryJob = viewModelScope.launch {
+            loadMapDirectoryInternal(forceRefresh = false)
+            if (
+                !canApplyLateStopResolution(
+                    currentSelectedStopId = _uiState.value.busMap.selectedStop?.stopId,
+                    targetStopId = targetStopId,
+                    currentGeneration = stopSelectionGeneration.get(),
+                    targetGeneration = targetGeneration,
+                )
+            ) {
+                return@launch
+            }
+            val resolved = api.cachedStop(targetStopId)
+                ?: _uiState.value.busMap.allStops.firstOrNull { it.stopId == targetStopId }
+            var stillCurrent = true
+            if (resolved != null) {
+                _uiState.update { current ->
+                    if (
+                        !canApplyLateStopResolution(
+                            currentSelectedStopId = current.busMap.selectedStop?.stopId,
+                            targetStopId = targetStopId,
+                            currentGeneration = stopSelectionGeneration.get(),
+                            targetGeneration = targetGeneration,
+                        )
+                    ) {
+                        stillCurrent = false
+                        current
+                    } else {
+                        val camReq = if (resolved.lat != null && resolved.lng != null) {
+                            nextCameraRequest(resolved.lat, resolved.lng, zoom = 16.6)
+                        } else {
+                            current.busMap.cameraRequest
+                        }
+                        current.copy(
+                            busMap = current.busMap.copy(
+                                selectedStop = resolved,
+                                cameraCenterLat = resolved.lat ?: current.busMap.cameraCenterLat,
+                                cameraCenterLng = resolved.lng ?: current.busMap.cameraCenterLng,
+                                cameraRequest = camReq,
+                            )
+                        )
+                    }
+                }
+            }
+            if (
+                !stillCurrent ||
+                !canApplyLateStopResolution(
+                    currentSelectedStopId = _uiState.value.busMap.selectedStop?.stopId,
+                    targetStopId = targetStopId,
+                    currentGeneration = stopSelectionGeneration.get(),
+                    targetGeneration = targetGeneration,
+                )
+            ) {
+                return@launch
+            }
+            inspectRouteOnMap(
+                routeCode = selection.route,
+                preferredBound = selection.normalizedBound,
+                preferredServiceType = selection.serviceType,
+                preserveSelectedStop = true,
+            )
+        }
+    }
+
+    fun ensureMapDirectoryLoaded(forceRefresh: Boolean = false) {
+        val mapState = _uiState.value.busMap
+        if (!forceRefresh && mapState.allStops.isNotEmpty() && mapState.allRoutes.isNotEmpty()) {
+            return
+        }
+        if (mapDirectoryJob?.isActive == true && !forceRefresh) return
+        mapDirectoryJob?.cancel()
+        mapDirectoryJob = viewModelScope.launch {
+            loadMapDirectoryInternal(forceRefresh = forceRefresh)
+        }
+    }
+
+    private suspend fun loadMapDirectoryInternal(forceRefresh: Boolean) {
+        _uiState.update {
+            it.copy(
+                busMap = it.busMap.copy(
+                    isLoadingDirectory = true,
+                    directoryError = null,
+                )
+            )
+        }
+        try {
+            val (stops, routes) = coroutineScope {
+                val stopsDeferred = async { api.fetchAllStops(forceRefresh = forceRefresh) }
+                val routesDeferred = async { api.fetchRoutes(forceRefresh = forceRefresh) }
+                Pair(stopsDeferred.await(), routesDeferred.await())
+            }
+            _uiState.update { current ->
+                val updatedSelected = current.busMap.selectedStop?.let { sel ->
+                    stops.firstOrNull { it.stopId == sel.stopId } ?: sel
+                }
+                current.copy(
+                    picker = if (current.picker.allRoutes.isEmpty()) {
+                        current.picker.copy(allRoutes = routes)
+                    } else {
+                        current.picker
+                    },
+                    busMap = current.busMap.copy(
+                        isLoadingDirectory = false,
+                        directoryError = if (stops.isEmpty()) "未找到九巴車站座標目錄" else null,
+                        allStops = stops,
+                        allRoutes = routes,
+                        selectedStop = updatedSelected,
+                    ),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _uiState.update {
+                it.copy(
+                    busMap = it.busMap.copy(
+                        isLoadingDirectory = false,
+                        directoryError = "載入九巴車站及路線目錄失敗（${e.message ?: "網絡錯誤"}）",
+                    )
+                )
+            }
+        }
+    }
+
+    fun updateMapSearchQuery(query: String) {
+        _uiState.update {
+            it.copy(
+                busMap = it.busMap.copy(
+                    searchQuery = query,
+                    pinnedFeedbackMessage = null,
+                )
+            )
+        }
+    }
+
+    fun onMapCameraIdle(lat: Double, lng: Double) {
+        if (!lat.isFinite() || !lng.isFinite()) return
+        _uiState.update {
+            it.copy(
+                busMap = it.busMap.copy(
+                    cameraCenterLat = lat,
+                    cameraCenterLng = lng,
+                )
+            )
+        }
+    }
+
+    fun jumpMapToPreset(lat: Double, lng: Double, zoom: Double = HkGeo.DEFAULT_HK_ZOOM) {
+        val req = nextCameraRequest(lat, lng, zoom)
+        _uiState.update {
+            it.copy(
+                busMap = it.busMap.copy(
+                    cameraCenterLat = lat,
+                    cameraCenterLng = lng,
+                    cameraRequest = req,
+                    pinnedFeedbackMessage = null,
+                )
+            )
+        }
+    }
+
+    fun selectMapStopById(stopId: String, moveCamera: Boolean = true) {
+        val trimmed = stopId.trim()
+        if (trimmed.isEmpty()) return
+        val mapState = _uiState.value.busMap
+        val resolved = api.cachedStop(trimmed)
+            ?: mapState.allStops.firstOrNull { it.stopId == trimmed }
+            ?: mapState.routeStops.firstOrNull { it.stopId == trimmed }?.let { rs ->
+                KmbStopInfo(
+                    stopId = rs.stopId,
+                    nameTc = rs.nameTc,
+                    nameEn = rs.nameEn,
+                    lat = rs.lat,
+                    lng = rs.lng,
+                )
+            }
+            ?: return
+
+        val selectionGeneration = stopSelectionGeneration.incrementAndGet()
+        mapStopEtaJob?.cancel()
+        mapStopEtaJob = null
+
+        _uiState.update { current ->
+            val camReq = if (moveCamera && resolved.lat != null && resolved.lng != null) {
+                nextCameraRequest(resolved.lat, resolved.lng, zoom = 16.5)
+            } else {
+                current.busMap.cameraRequest
+            }
+            current.copy(
+                busMap = current.busMap.transitionSelectedStop(
+                    stop = resolved,
+                    moveCamera = moveCamera,
+                    cameraRequest = camReq,
+                    clearSearchQuery = false,
+                )
+            )
+        }
+        fetchMapStopEta(stopId = resolved.stopId, expectedGeneration = selectionGeneration)
+    }
+
+    fun refreshSelectedStopEta() {
+        val selectionGeneration = stopSelectionGeneration.get()
+        val stopId = _uiState.value.busMap.selectedStop?.stopId ?: return
+        if (selectionGeneration != stopSelectionGeneration.get()) return
+        fetchMapStopEta(stopId = stopId, expectedGeneration = selectionGeneration)
+    }
+
+    private fun fetchMapStopEta(
+        stopId: String,
+        expectedGeneration: Long = stopSelectionGeneration.get(),
+    ) {
+        val requestId = stopEtaRequestCounter.incrementAndGet()
+        mapStopEtaJob?.cancel()
+        _uiState.update { current ->
+            if (
+                !shouldApplyStopEtaResult(
+                    currentSelectedStopId = current.busMap.selectedStop?.stopId,
+                    targetStopId = stopId,
+                    currentSelectionGeneration = stopSelectionGeneration.get(),
+                    expectedSelectionGeneration = expectedGeneration,
+                    currentRequestId = stopEtaRequestCounter.get(),
+                    requestId = requestId,
+                )
+            ) {
+                current
+            } else {
+                current.copy(
+                    busMap = current.busMap.copy(
+                        isLoadingStopEta = true,
+                        stopEtaError = null,
+                    ),
+                    nowEpochMillis = System.currentTimeMillis(),
+                )
+            }
+        }
+        mapStopEtaJob = viewModelScope.launch {
+            try {
+                val snapshot = api.fetchStopEta(stopId)
+                _uiState.update { current ->
+                    if (
+                        !shouldApplyStopEtaResult(
+                            currentSelectedStopId = current.busMap.selectedStop?.stopId,
+                            targetStopId = stopId,
+                            currentSelectionGeneration = stopSelectionGeneration.get(),
+                            expectedSelectionGeneration = expectedGeneration,
+                            currentRequestId = stopEtaRequestCounter.get(),
+                            requestId = requestId,
+                        )
+                    ) {
+                        current
+                    } else {
+                        current.copy(
+                            busMap = current.busMap.copy(
+                                isLoadingStopEta = false,
+                                stopEtaError = null,
+                                stopEtaSnapshot = snapshot,
+                            ),
+                            nowEpochMillis = System.currentTimeMillis(),
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { current ->
+                    if (
+                        !shouldApplyStopEtaResult(
+                            currentSelectedStopId = current.busMap.selectedStop?.stopId,
+                            targetStopId = stopId,
+                            currentSelectionGeneration = stopSelectionGeneration.get(),
+                            expectedSelectionGeneration = expectedGeneration,
+                            currentRequestId = stopEtaRequestCounter.get(),
+                            requestId = requestId,
+                        )
+                    ) {
+                        current
+                    } else {
+                        current.copy(
+                            busMap = current.busMap.copy(
+                                isLoadingStopEta = false,
+                                stopEtaError = "讀取車站實時班次失敗（${e.message ?: "網絡錯誤"}）",
+                                stopEtaSnapshot = matchingStopEtaSnapshot(
+                                    selectedStop = current.busMap.selectedStop,
+                                    snapshot = current.busMap.stopEtaSnapshot,
+                                ),
+                            ),
+                            nowEpochMillis = System.currentTimeMillis(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearSelectedMapStop() {
+        stopSelectionGeneration.incrementAndGet()
+        stopEtaRequestCounter.incrementAndGet()
+        mapStopEtaJob?.cancel()
+        mapStopEtaJob = null
+        _uiState.update {
+            it.copy(
+                busMap = it.busMap.copy(
+                    selectedStop = null,
+                    isLoadingStopEta = false,
+                    stopEtaError = null,
+                    stopEtaSnapshot = null,
+                    pinnedFeedbackMessage = null,
+                )
+            )
+        }
+    }
+
+    fun inspectRouteOnMap(
+        routeCode: String,
+        preferredBound: String? = null,
+        preferredServiceType: String? = null,
+        preserveSelectedStop: Boolean = false,
+    ) {
+        val normalizedCode = routeCode.trim().uppercase()
+        if (normalizedCode.isEmpty()) return
+        val options = _uiState.value.busMap.allRoutes.filter {
+            it.route.equals(normalizedCode, ignoreCase = true)
+        }
+        val chosen = options.firstOrNull { opt ->
+            (preferredBound == null || opt.normalizedBound == preferredBound) &&
+                (preferredServiceType == null || opt.serviceType == preferredServiceType)
+        } ?: options.firstOrNull { it.normalizedBound == "O" && it.serviceType == "1" }
+            ?: options.firstOrNull()
+
+        if (!preserveSelectedStop) {
+            stopSelectionGeneration.incrementAndGet()
+            stopEtaRequestCounter.incrementAndGet()
+            mapStopEtaJob?.cancel()
+            mapStopEtaJob = null
+        }
+
+        _uiState.update {
+            it.copy(
+                busMap = it.busMap.copy(
+                    inspectedRouteCode = normalizedCode,
+                    inspectedDirection = chosen,
+                    routeStops = emptyList(),
+                    routeStopsError = null,
+                    selectedStop = if (preserveSelectedStop) it.busMap.selectedStop else null,
+                    isLoadingStopEta = if (preserveSelectedStop) it.busMap.isLoadingStopEta else false,
+                    stopEtaError = if (preserveSelectedStop) it.busMap.stopEtaError else null,
+                    stopEtaSnapshot = if (preserveSelectedStop) it.busMap.stopEtaSnapshot else null,
+                    searchQuery = "",
+                    pinnedFeedbackMessage = null,
+                )
+            )
+        }
+        if (chosen != null) {
+            loadInspectedRouteStops(chosen, autoMoveCamera = !preserveSelectedStop)
+        }
+    }
+
+    fun selectInspectedRouteDirection(option: KmbRouteOption) {
+        _uiState.update {
+            it.copy(
+                busMap = it.busMap.copy(
+                    inspectedRouteCode = option.route,
+                    inspectedDirection = option,
+                    routeStops = emptyList(),
+                    routeStopsError = null,
+                    pinnedFeedbackMessage = null,
+                )
+            )
+        }
+        loadInspectedRouteStops(option, autoMoveCamera = true)
+    }
+
+    private fun loadInspectedRouteStops(option: KmbRouteOption, autoMoveCamera: Boolean) {
+        mapRouteStopsJob?.cancel()
+        mapRouteStopsJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    busMap = it.busMap.copy(
+                        isLoadingRouteStops = true,
+                        routeStopsError = null,
+                    )
+                )
+            }
+            try {
+                // Ensure static stop coordinates are cached before resolving route stops
+                // so no per-pin /stop/{id} fan-out is needed.
+                if (_uiState.value.busMap.allStops.isEmpty()) {
+                    api.fetchAllStops(forceRefresh = false)
+                }
+                val stops = api.fetchStopsForRoute(
+                    route = option.route,
+                    bound = option.normalizedBound,
+                    serviceType = option.serviceType,
+                )
+                val firstWithCoord = stops.firstOrNull { it.hasCoordinates }
+                _uiState.update { current ->
+                    if (current.busMap.inspectedDirection?.key != option.key) {
+                        current
+                    } else {
+                        val camReq = if (autoMoveCamera && firstWithCoord?.lat != null && firstWithCoord.lng != null) {
+                            nextCameraRequest(firstWithCoord.lat, firstWithCoord.lng, zoom = 14.2)
+                        } else {
+                            current.busMap.cameraRequest
+                        }
+                        current.copy(
+                            busMap = current.busMap.copy(
+                                isLoadingRouteStops = false,
+                                routeStops = stops,
+                                routeStopsError = if (stops.isEmpty()) "此方向暫無沿線車站資料" else null,
+                                cameraCenterLat = if (autoMoveCamera && firstWithCoord?.lat != null) {
+                                    firstWithCoord.lat
+                                } else {
+                                    current.busMap.cameraCenterLat
+                                },
+                                cameraCenterLng = if (autoMoveCamera && firstWithCoord?.lng != null) {
+                                    firstWithCoord.lng
+                                } else {
+                                    current.busMap.cameraCenterLng
+                                },
+                                cameraRequest = camReq,
+                            )
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { current ->
+                    if (current.busMap.inspectedDirection?.key != option.key) {
+                        current
+                    } else {
+                        current.copy(
+                            busMap = current.busMap.copy(
+                                isLoadingRouteStops = false,
+                                routeStopsError = "載入沿線車站失敗（${e.message ?: "網絡錯誤"}）",
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearInspectedRoute() {
+        mapRouteStopsJob?.cancel()
+        _uiState.update {
+            it.copy(
+                busMap = it.busMap.copy(
+                    inspectedRouteCode = null,
+                    inspectedDirection = null,
+                    isLoadingRouteStops = false,
+                    routeStopsError = null,
+                    routeStops = emptyList(),
+                    pinnedFeedbackMessage = null,
+                )
+            )
+        }
+    }
+
+    fun pinStopRouteToToday(stopRoute: KmbStopRouteEta, stop: KmbStopInfo) {
+        val generationBefore = stopSelectionGeneration.get()
+        val mapState = _uiState.value.busMap
+        if (
+            !canPinStopRouteToToday(
+                stopRoute = stopRoute,
+                stop = stop,
+                currentSelectedStop = mapState.selectedStop,
+                currentStopEtaSnapshot = mapState.stopEtaSnapshot,
+            )
+        ) {
+            return
+        }
+        if (generationBefore != stopSelectionGeneration.get()) return
+
+        val routeMeta = mapState.allRoutes.firstOrNull {
+            it.route.equals(stopRoute.route, ignoreCase = true) &&
+                it.normalizedBound == stopRoute.normalizedBound &&
+                it.serviceType == stopRoute.serviceType
+        }
+        val selection = stopRoute.toSelection(
+            stopNameTc = stop.nameTc,
+            stopNameEn = stop.nameEn,
+            origTc = routeMeta?.origTc.orEmpty(),
+        ).let { sel ->
+            sel.copy(
+                destTc = sel.destTc.ifBlank { routeMeta?.destTc.orEmpty() },
+                destEn = sel.destEn.ifBlank { routeMeta?.destEn.orEmpty() },
+            )
+        }
+        commitSelectionToToday(
+            selection = selection,
+            closePicker = false,
+            feedbackMessage = "已將 ${selection.route}（${selection.stopNameTc}）加到今日及主畫面小工具",
+        )
+    }
+
+    fun pinRouteStopToToday(option: KmbRouteOption, stop: KmbRouteStop) {
+        val selection = KmbSelection(
+            route = option.route,
+            bound = option.normalizedBound,
+            serviceType = option.serviceType,
+            stopId = stop.stopId,
+            stopNameTc = stop.nameTc,
+            stopNameEn = stop.nameEn,
+            origTc = option.origTc,
+            destTc = option.destTc,
+            destEn = option.destEn,
+        )
+        commitSelectionToToday(
+            selection = selection,
+            closePicker = false,
+            feedbackMessage = "已將 ${selection.route}（${selection.stopNameTc}）加到今日及主畫面小工具",
+        )
+    }
+
+    private fun nextCameraRequest(lat: Double, lng: Double, zoom: Double): MapCameraRequest =
+        MapCameraRequest(
+            lat = lat,
+            lng = lng,
+            zoom = zoom,
+            requestId = cameraRequestCounter.incrementAndGet(),
+        )
 
     private companion object {
         const val CLOCK_TICK_INTERVAL_MS = 10_000L

@@ -45,6 +45,7 @@ import com.kmai.hkcardash.domain.EvaluatedEta
 import com.kmai.hkcardash.domain.HkTimeFormat
 import com.kmai.hkcardash.domain.KmbDeepLink
 import com.kmai.hkcardash.ui.theme.HkPalette
+import com.kmai.hkcardash.ui.today.glanceWidgetFootnote
 import kotlinx.coroutines.CancellationException
 
 object KmbWidgetUpdater {
@@ -154,7 +155,7 @@ private fun KmbWidgetContent(
             Column(modifier = GlanceModifier.defaultWeight()) {
                 if (selection == null) {
                     Text(
-                        text = "HK CarDash",
+                        text = "香港有格",
                         style = TextStyle(
                             color = vermilion,
                             fontSize = 18.sp,
@@ -248,7 +249,7 @@ private fun KmbWidgetContent(
                     maxLines = 1,
                 )
                 Text(
-                    text = "開啟 HK CarDash 同步 DATA.GOV.HK 班次",
+                    text = "開啟 香港有格 同步 DATA.GOV.HK 班次",
                     style = TextStyle(
                         color = white,
                         fontSize = 10.sp,
@@ -279,22 +280,7 @@ private fun KmbWidgetContent(
                     ""
                 }
 
-                val footnote = when {
-                    evaluated == null -> "點按開啟或按「更新」讀取實時數據"
-                    evaluated.status == EtaStatus.LIVE ->
-                        "更新 ${HkTimeFormat.formatClockHm(evaluated.fetchedAtEpochMillis)} · DATA.GOV.HK"
-                    evaluated.status == EtaStatus.STALE ->
-                        "可能過時 · 更新 ${HkTimeFormat.formatClockHm(evaluated.fetchedAtEpochMillis)}"
-                    evaluated.status == EtaStatus.EXPIRED ->
-                        "更新 ${HkTimeFormat.formatClockHm(evaluated.fetchedAtEpochMillis)} · 請更新"
-                    evaluated.status == EtaStatus.TIMETABLE_ONLY ->
-                        "無實時定位 · 更新 ${HkTimeFormat.formatClockHm(evaluated.fetchedAtEpochMillis)}"
-                    evaluated.status == EtaStatus.EMPTY ->
-                        "無即將班次 · 更新 ${HkTimeFormat.formatClockHm(evaluated.fetchedAtEpochMillis)}"
-                    evaluated.status == EtaStatus.DEMO ->
-                        "示範數據 · 非實時"
-                    else -> ""
-                }
+                val footnote = glanceWidgetFootnote(evaluated)
 
                 Row(
                     modifier = GlanceModifier.fillMaxWidth(),

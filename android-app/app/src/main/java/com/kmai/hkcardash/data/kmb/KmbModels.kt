@@ -37,14 +37,19 @@ data class KmbRouteStopRef(
 )
 
 /**
- * Resolved KMB stop metadata returned by `/stop/{stop_id}`.
+ * Resolved KMB stop metadata returned by `/stop` or `/stop/{stop_id}`.
  */
 @Serializable
 data class KmbStopInfo(
     val stopId: String,
     val nameTc: String,
     val nameEn: String = "",
-)
+    val lat: Double? = null,
+    val lng: Double? = null,
+) {
+    val hasCoordinates: Boolean
+        get() = lat != null && lng != null && lat.isFinite() && lng.isFinite()
+}
 
 /**
  * Ordered stop along a specific route + direction + service type.
@@ -55,7 +60,12 @@ data class KmbRouteStop(
     val seq: Int,
     val nameTc: String,
     val nameEn: String = "",
-)
+    val lat: Double? = null,
+    val lng: Double? = null,
+) {
+    val hasCoordinates: Boolean
+        get() = lat != null && lng != null && lat.isFinite() && lng.isFinite()
+}
 
 /**
  * Persisted user selection for the Today KMB Bus ETA card and Glance widget.
@@ -118,4 +128,56 @@ data class KmbEtaSnapshot(
     val generatedAtEpochMillis: Long? = null,
     val arrivals: List<KmbArrival>,
     val isDemo: Boolean = false,
+)
+
+/**
+ * Grouped route + direction + exact numeric service_type arrivals returned by
+ * KMB `/stop-eta/{stop_id}` for a single stop.
+ */
+@Serializable
+data class KmbStopRouteEta(
+    val stopId: String,
+    val route: String,
+    val bound: String,
+    val serviceType: String = "1",
+    val seq: Int? = null,
+    val destTc: String = "",
+    val destEn: String = "",
+    val arrivals: List<KmbArrival>,
+) {
+    val normalizedBound: String
+        get() = if (bound.equals("I", ignoreCase = true)) "I" else "O"
+
+    val directionLabelTc: String
+        get() = if (normalizedBound == "I") "回程" else "去程"
+
+    val key: String
+        get() = "${route.uppercase()}|$normalizedBound|$serviceType"
+
+    fun toSelection(
+        stopNameTc: String,
+        stopNameEn: String = "",
+        origTc: String = "",
+    ): KmbSelection = KmbSelection(
+        route = route.uppercase(),
+        bound = normalizedBound,
+        serviceType = serviceType,
+        stopId = stopId,
+        stopNameTc = stopNameTc,
+        stopNameEn = stopNameEn,
+        origTc = origTc,
+        destTc = destTc,
+        destEn = destEn,
+    )
+}
+
+/**
+ * Complete `/stop-eta/{stop_id}` fetch snapshot with true fetch timestamp.
+ */
+@Serializable
+data class KmbStopEtaSnapshot(
+    val stopId: String,
+    val fetchedAtEpochMillis: Long,
+    val generatedAtEpochMillis: Long? = null,
+    val routes: List<KmbStopRouteEta>,
 )

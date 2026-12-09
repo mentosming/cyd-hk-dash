@@ -3,6 +3,7 @@ package com.kmai.hkcardash.domain
 import com.kmai.hkcardash.data.kmb.KmbArrival
 import com.kmai.hkcardash.data.kmb.KmbEtaSnapshot
 import com.kmai.hkcardash.data.kmb.KmbSelection
+import com.kmai.hkcardash.data.kmb.KmbStopRouteEta
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -143,5 +144,43 @@ class EtaEvaluatorTest {
         assertEquals(Freshness.DEMO, evaluated.freshness)
         assertFalse(evaluated.status == EtaStatus.LIVE)
         assertEquals(3, evaluated.upcoming.size)
+    }
+
+    @Test
+    fun handlesScheduledRemarkIndependentlyOfEtaPresenceAndRejectsDepartedStopRows() {
+        val stopRoute = KmbStopRouteEta(
+            stopId = "B3E60EE895DBBF06",
+            route = "1A",
+            bound = "O",
+            serviceType = "1",
+            destTc = "尖沙咀碼頭",
+            arrivals = listOf(
+                KmbArrival(etaSeq = 1, arrivalEpochMillis = t0 - 90_000L, remarkTc = ""), // departed -> rejected
+                KmbArrival(etaSeq = 2, arrivalEpochMillis = t0 + 180_000L, remarkTc = "原定班次"), // timed + remark
+                KmbArrival(etaSeq = 3, arrivalEpochMillis = null, remarkTc = "原定班次"), // null ETA + remark
+            ),
+        )
+
+        val liveEval = EtaEvaluator.evaluateStopRoute(
+            stopRoute = stopRoute,
+            stopNameTc = "旺角鐵路站",
+            fetchedAtEpochMillis = t0,
+            nowEpochMillis = t0,
+        )
+        assertEquals(EtaStatus.LIVE, liveEval.status)
+        assertEquals(1, liveEval.upcoming.size)
+        assertEquals(3, liveEval.primaryArrival?.minutes)
+        assertTrue(liveEval.primaryArrival?.isScheduledRemark == true)
+        assertEquals(1, liveEval.scheduledRemarks.size)
+        assertTrue(liveEval.scheduledRemarks.single().isScheduledRemark)
+
+        val expiredEval = EtaEvaluator.evaluateStopRoute(
+            stopRoute = stopRoute,
+            stopNameTc = "旺角鐵路站",
+            fetchedAtEpochMillis = t0,
+            nowEpochMillis = t0 + EtaEvaluator.EXPIRY_WINDOW_MS,
+        )
+        assertEquals(EtaStatus.EXPIRED, expiredEval.status)
+        assertTrue(expiredEval.upcoming.isEmpty())
     }
 }
