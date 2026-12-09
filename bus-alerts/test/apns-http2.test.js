@@ -301,16 +301,20 @@ test('ApnsProvider settles session error/close as ambiguous without resend and r
   }
 });
 
-test('ApnsProvider settles stream timeout as ambiguous without resend and preserves healthy session', async () => {
+test('ApnsProvider settles stream timeout as ambiguous without resend, retires session for next push, and drains old peer safely', async () => {
+  const nowMs = Date.parse('2026-12-09T01:00:00.000Z');
+  const etaMs = nowMs + 5 * 60 * 1000;
+
+  // Case 1: Single timed-out stream retires the session without resend; next push opens a fresh session.
   let connectCalls = 0;
   let requestCount = 0;
   let firstStream = null;
-  let sharedSession = null;
+  const sessions = [];
 
   const provider = new ApnsProvider(makeApnsConfig({ timeoutMs: 30 }), {
     http2Connect: () => {
       connectCalls += 1;
-      sharedSession = new FakeHttp2Session((stream) => {
+      const session = new FakeHttp2Session((stream) => {
         requestCount += 1;
         if (requestCount === 1) {
           firstStream = stream;
@@ -322,26 +326,89 @@ test('ApnsProvider settles stream timeout as ambiguous without resend and preser
           stream.emit('end');
         });
       });
-      return sharedSession;
+      sessions.push(session);
+      return session;
     },
   });
 
   try {
-    const nowMs = Date.parse('2026-12-09T01:00:00.000Z');
-    const etaMs = nowMs + 5 * 60 * 1000;
-
     const r1 = await provider.send({ alert: makeAlert(), token: 'dev_token_1', etaMs, nowMs });
     assert.deepEqual(r1, { status: 'ambiguous', reason: 'apns_timeout' });
     assert.equal(requestCount, 1, 'must NOT resend after stream timeout');
     assert.equal(firstStream.closed, true, 'timed-out stream must be cancelled');
     assert.equal(firstStream.closeCode, http2.constants.NGHTTP2_CANCEL);
-    assert.equal(sharedSession.destroyed, false, 'single stream timeout must not destroy healthy shared session');
+    assert.equal(sessions[0].closed, true, 'idle timed-out session must close gracefully');
+    assert.equal(sessions[0].destroyed, false, 'timed-out session must not be destroyed');
 
     const r2 = await provider.send({ alert: makeAlert(), token: 'dev_token_2', etaMs, nowMs: nowMs + 100 });
     assert.deepEqual(r2, { status: 'sent' });
-    assert.equal(connectCalls, 1, 'subsequent push reuses the same live session');
+    assert.equal(connectCalls, 2, 'next push after timeout must open a fresh HTTP/2 session');
+    assert.equal(requestCount, 2, 'must not resend the timed-out notification');
   } finally {
     await provider.close();
+  }
+
+  // Case 2: Concurrent in-flight peer on the timed-out session drains safely while next push uses a new session.
+  let peerConnectCalls = 0;
+  let peerRequestCount = 0;
+  const peerSessions = [];
+  const oldSessionStreams = [];
+
+  const provider2 = new ApnsProvider(makeApnsConfig({ timeoutMs: 1000 }), {
+    http2Connect: () => {
+      peerConnectCalls += 1;
+      const session = new FakeHttp2Session((stream, _headers, _body, sess) => {
+        peerRequestCount += 1;
+        if (sess === peerSessions[0]) {
+          oldSessionStreams.push(stream);
+          return;
+        }
+        queueMicrotask(() => {
+          stream.emit('response', { ':status': 200 });
+          stream.emit('end');
+        });
+      });
+      peerSessions.push(session);
+      return session;
+    },
+  });
+
+  try {
+    const p1 = provider2.send({ alert: makeAlert(), token: 'dev_token_1', etaMs, nowMs });
+    const p2 = provider2.send({ alert: makeAlert(), token: 'dev_token_2', etaMs, nowMs });
+    assert.equal(peerConnectCalls, 1);
+    assert.equal(oldSessionStreams.length, 2);
+
+    // Trigger timeout on stream 1 while peer stream 2 is still in flight on session 1.
+    oldSessionStreams[0].emit('timeout');
+    const r1 = await p1;
+    assert.deepEqual(r1, { status: 'ambiguous', reason: 'apns_timeout' });
+    assert.equal(oldSessionStreams[0].closed, true);
+    assert.equal(oldSessionStreams[0].closeCode, http2.constants.NGHTTP2_CANCEL);
+    assert.equal(peerSessions[0].closed, false, 'old session must stay open until concurrent peer drains');
+    assert.equal(peerSessions[0].destroyed, false, 'concurrent peer must not be destroyed early');
+
+    // Next independent push opens a second session while old session is still draining.
+    const r3 = await provider2.send({ alert: makeAlert(), token: 'dev_token_3', etaMs, nowMs: nowMs + 100 });
+    assert.deepEqual(r3, { status: 'sent' });
+    assert.equal(peerConnectCalls, 2, 'next push must open a second session');
+    assert.equal(peerRequestCount, 3, 'timed-out push must not be resent');
+
+    // Concurrent peer on old session finishes cleanly and triggers graceful close of session 1.
+    oldSessionStreams[1].emit('response', { ':status': 200 });
+    oldSessionStreams[1].emit('end');
+    const r2 = await p2;
+    assert.deepEqual(r2, { status: 'sent' });
+    assert.equal(peerSessions[0].closed, true, 'drained old session must close once last peer finishes');
+    assert.equal(peerSessions[0].destroyed, false);
+
+    // Let old session close event fire and verify it does not clear the new active session.
+    await new Promise((resolve) => queueMicrotask(resolve));
+    const r4 = await provider2.send({ alert: makeAlert(), token: 'dev_token_4', etaMs, nowMs: nowMs + 200 });
+    assert.deepEqual(r4, { status: 'sent' });
+    assert.equal(peerConnectCalls, 2, 'old session close must not clear the new active session');
+  } finally {
+    await provider2.close();
   }
 });
 

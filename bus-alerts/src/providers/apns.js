@@ -227,6 +227,16 @@ export class ApnsProvider {
     }
   }
 
+  #retireSession(state) {
+    state.draining = true;
+    if (this.#activeSession === state) {
+      this.#activeSession = null;
+    }
+    if (state.activeRequests.size === 0) {
+      this.#closeSessionQuietly(state);
+    }
+  }
+
   #getOrCreateSession() {
     if (this.#isSessionUsable(this.#activeSession)) {
       return this.#activeSession;
@@ -249,13 +259,7 @@ export class ApnsProvider {
     this.#sessions.add(state);
 
     session.on('goaway', () => {
-      state.draining = true;
-      if (this.#activeSession === state) {
-        this.#activeSession = null;
-      }
-      if (state.activeRequests.size === 0) {
-        this.#closeSessionQuietly(state);
-      }
+      this.#retireSession(state);
     });
 
     session.on('error', () => {
@@ -314,11 +318,8 @@ export class ApnsProvider {
       try {
         req = state.session.request(headers);
       } catch {
-        state.draining = true;
-        if (this.#activeSession === state) {
-          this.#activeSession = null;
-        }
         finish({ status: 'ambiguous', reason: 'apns_transport_error' });
+        this.#retireSession(state);
         return;
       }
 
@@ -340,6 +341,7 @@ export class ApnsProvider {
             // ignore
           }
         }
+        this.#retireSession(state);
       };
 
       timer = setTimeout(cancelTimedOutStream, this.config.timeoutMs);
