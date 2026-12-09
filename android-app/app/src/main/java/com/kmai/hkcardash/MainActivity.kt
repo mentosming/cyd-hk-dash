@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
 
     private fun dispatchDeepLinkIfPresent(intent: Intent?) {
         val rawUri = intent?.dataString ?: return
-        val payload = KmbDeepLink.parse(rawUri) ?: return
+        val payload = KmbDeepLink.parse(rawUri, nowEpochMillis = System.currentTimeMillis()) ?: return
         viewModel.handleDeepLink(payload)
     }
 }

@@ -21,7 +21,8 @@ class KmbDeepLinkTest {
         )
         val parsed = KmbDeepLink.parse(uri)
         assertNotNull(parsed)
-        assertEquals("1A", parsed!!.route)
+        assertEquals(KmbDeepLink.Destination.TODAY, parsed!!.destination)
+        assertEquals("1A", parsed.route)
         assertEquals("O", parsed.bound)
         assertEquals("1", parsed.serviceType)
         assertEquals("B3E60EE895DBBF06", parsed.stopId)
@@ -49,10 +50,61 @@ class KmbDeepLinkTest {
     }
 
     @Test
-    fun rejectsForeignSchemeOrHost() {
+    fun rejectsForeignSchemeOrHostOrUnknownPath() {
         assertNull(KmbDeepLink.parse("https://example.com/kmb"))
         assertNull(KmbDeepLink.parse("hkcardash://settings/kmb"))
+        assertNull(KmbDeepLink.parse("hkcardash://bus/other?stopId=B3E60EE895DBBF06&route=1A&direction=O&serviceType=1"))
         assertNull(KmbDeepLink.parse(""))
+    }
+
+    @Test
+    fun buildsAndParsesCanonicalBusStopDeepLinkWithStopSequenceAndExpiry() {
+        val alertId = "11111111-2222-4333-8444-555555555555"
+        val expiresAt = 1_800_000_000_000L
+        val uri = KmbDeepLink.buildBusStopUriString(
+            stopId = "b3e60ee895dbbf06",
+            route = "1a",
+            direction = "i",
+            serviceType = 2,
+            stopSequence = 9,
+            alertId = alertId,
+            expiresAtEpochMillis = expiresAt,
+        )
+        assertTrue(uri.startsWith("hkcardash://bus/stop?"))
+
+        val parsed = KmbDeepLink.parse(uri, nowEpochMillis = expiresAt - 5_000L)
+        assertNotNull(parsed)
+        assertEquals(KmbDeepLink.Destination.MAP, parsed!!.destination)
+        assertEquals("B3E60EE895DBBF06", parsed.stopId)
+        assertEquals("1A", parsed.route)
+        assertEquals("I", parsed.bound)
+        assertEquals("2", parsed.serviceType)
+        assertEquals(9, parsed.stopSequence)
+        assertEquals(alertId, parsed.alertId)
+        assertEquals(expiresAt, parsed.expiresAtEpochMillis)
+
+        // Expiry filtering drops expired deep links
+        assertNull(KmbDeepLink.parse(uri, nowEpochMillis = expiresAt))
+        assertNull(KmbDeepLink.parse(uri, nowEpochMillis = expiresAt + 1_000L))
+    }
+
+    @Test
+    fun rejectsInvalidCanonicalBusStopParameters() {
+        // Missing required fields
+        assertNull(KmbDeepLink.parse("hkcardash://bus/stop?route=1A&direction=O&serviceType=1"))
+        // Invalid stopId (not 16 hex)
+        assertNull(KmbDeepLink.parse("hkcardash://bus/stop?stopId=INVALID&route=1A&direction=O&serviceType=1"))
+        // Invalid direction
+        assertNull(KmbDeepLink.parse("hkcardash://bus/stop?stopId=B3E60EE895DBBF06&route=1A&direction=X&serviceType=1"))
+        // Invalid serviceType
+        assertNull(KmbDeepLink.parse("hkcardash://bus/stop?stopId=B3E60EE895DBBF06&route=1A&direction=O&serviceType=0"))
+        // Invalid stopSequence
+        assertNull(KmbDeepLink.parse("hkcardash://bus/stop?stopId=B3E60EE895DBBF06&route=1A&direction=O&serviceType=1&stopSequence=0"))
+        assertNull(KmbDeepLink.parse("hkcardash://bus/stop?stopId=B3E60EE895DBBF06&route=1A&direction=O&serviceType=1&stopSequence=abc"))
+        // Invalid alertId
+        assertNull(KmbDeepLink.parse("hkcardash://bus/stop?stopId=B3E60EE895DBBF06&route=1A&direction=O&serviceType=1&alertId=not-a-uuid"))
+        // Invalid expiresAt
+        assertNull(KmbDeepLink.parse("hkcardash://bus/stop?stopId=B3E60EE895DBBF06&route=1A&direction=O&serviceType=1&expiresAt=not-a-time"))
     }
 
     @Test

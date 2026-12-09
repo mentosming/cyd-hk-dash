@@ -120,10 +120,33 @@ class BusAlertsApiClientTest {
         assertTrue(result is BusAlertsApiResult.Conflict)
         val conflict = result as BusAlertsApiResult.Conflict
         assertEquals(BusAlertState.SENDING, conflict.currentAlert?.state)
+        assertEquals("提醒正在傳送中，未能取消", conflict.message)
     }
 
     @Test
-    fun maps422And503ResponsesClearly() = runTest {
+    fun cancel200RequiresValidParsedRecordAnd204AllowsEmptyBody() = runTest {
+        val creds = InstallationCredentials.generate()
+        val alertId = "11111111-2222-4333-8444-555555555555"
+
+        val malformed200Client = BusAlertsApiClient(
+            "https://alerts.example.test",
+            FakeTransport { BusAlertsHttpResponse(200, """{"ok":true}""") },
+        )
+        val malformedRes = malformed200Client.cancelAlert(creds, alertId)
+        assertTrue(malformedRes is BusAlertsApiResult.NetworkError)
+
+        val empty204Client = BusAlertsApiClient(
+            "https://alerts.example.test",
+            FakeTransport { BusAlertsHttpResponse(204, "") },
+        )
+        val empty204Res = empty204Client.cancelAlert(creds, alertId)
+        assertTrue(empty204Res is BusAlertsApiResult.Success)
+        assertNull((empty204Res as BusAlertsApiResult.Success).value)
+        assertEquals(204, empty204Res.statusCode)
+    }
+
+    @Test
+    fun maps422And503PushUnavailableAndPreservesUpstreamMessages() = runTest {
         val creds = InstallationCredentials.generate()
         val alertId = "11111111-2222-4333-8444-555555555555"
         val target = BusAlertTarget(
@@ -141,13 +164,46 @@ class BusAlertsApiClientTest {
         )
         val res422 = client422.upsertAlert(creds, alertId, target, 5)
         assertTrue(res422 is BusAlertsApiResult.ValidationError)
+        assertEquals("ambiguous stopSequence", (res422 as BusAlertsApiResult.ValidationError).message)
 
-        val client503 = BusAlertsApiClient(
+        val client503Upstream = BusAlertsApiClient(
             "https://alerts.example.test",
-            FakeTransport { BusAlertsHttpResponse(503, """{"error":"upstream_unavailable"}""") },
+            FakeTransport {
+                BusAlertsHttpResponse(
+                    503,
+                    """{"error":"upstream_unavailable","message":"KMB ETA feed temporarily unavailable"}""",
+                )
+            },
         )
-        val res503 = client503.upsertAlert(creds, alertId, target, 5)
-        assertTrue(res503 is BusAlertsApiResult.UpstreamUnavailable)
+        val res503Upstream = client503Upstream.upsertAlert(creds, alertId, target, 5)
+        assertTrue(res503Upstream is BusAlertsApiResult.UpstreamUnavailable)
+        assertEquals(
+            "KMB ETA feed temporarily unavailable",
+            (res503Upstream as BusAlertsApiResult.UpstreamUnavailable).message,
+        )
+
+        val client503Push = BusAlertsApiClient(
+            "https://alerts.example.test",
+            FakeTransport {
+                BusAlertsHttpResponse(
+                    503,
+                    """{"error":"push_unavailable","message":"FCM credentials missing on server"}""",
+                )
+            },
+        )
+        val res503Push = client503Push.upsertAlert(creds, alertId, target, 5)
+        assertTrue(res503Push is BusAlertsApiResult.PushUnavailable)
+        val pushMsg = (res503Push as BusAlertsApiResult.PushUnavailable).message
+        assertTrue(pushMsg.contains("推送"))
+        assertTrue(pushMsg.contains("FCM credentials missing on server"))
+
+        val client503PushNoMsg = BusAlertsApiClient(
+            "https://alerts.example.test",
+            FakeTransport { BusAlertsHttpResponse(503, """{"error":"push_unavailable"}""") },
+        )
+        val res503PushNoMsg = client503PushNoMsg.upsertAlert(creds, alertId, target, 5)
+        assertTrue(res503PushNoMsg is BusAlertsApiResult.PushUnavailable)
+        assertTrue((res503PushNoMsg as BusAlertsApiResult.PushUnavailable).message.contains("推送"))
 
         val client404 = BusAlertsApiClient(
             "https://alerts.example.test",

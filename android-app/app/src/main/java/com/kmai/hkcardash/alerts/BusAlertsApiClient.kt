@@ -74,6 +74,7 @@ sealed interface BusAlertsApiResult<out T> {
     data class Conflict(val currentAlert: BusAlertRecord?, val message: String) : BusAlertsApiResult<Nothing>
     data class ValidationError(val message: String) : BusAlertsApiResult<Nothing>
     data class RateLimited(val message: String) : BusAlertsApiResult<Nothing>
+    data class PushUnavailable(val message: String) : BusAlertsApiResult<Nothing>
     data class UpstreamUnavailable(val message: String) : BusAlertsApiResult<Nothing>
     data class NotFound(val message: String) : BusAlertsApiResult<Nothing>
     data class AuthError(val statusCode: Int, val message: String) : BusAlertsApiResult<Nothing>
@@ -125,10 +126,19 @@ class BusAlertsApiClient(
 
         return when (response.statusCode) {
             in 200..299 -> BusAlertsApiResult.Success(Unit, response.statusCode)
-            401, 403 -> BusAlertsApiResult.AuthError(response.statusCode, "裝置驗證失敗（HTTP ${response.statusCode}）")
+            401, 403 -> BusAlertsApiResult.AuthError(
+                response.statusCode,
+                extractServerMessage(response.body) ?: "裝置驗證失敗（HTTP ${response.statusCode}）",
+            )
             422 -> BusAlertsApiResult.ValidationError(extractErrorMessage(response.body) ?: "裝置註冊資料無效")
-            429 -> BusAlertsApiResult.RateLimited("請求過於頻密，請稍後再試")
-            503 -> BusAlertsApiResult.UpstreamUnavailable("提醒服務暫時未能連線，請稍後再試")
+            429 -> BusAlertsApiResult.RateLimited(
+                extractServerMessage(response.body) ?: "請求過於頻密，請稍後再試",
+            )
+            503 -> map503(
+                body = response.body,
+                defaultUpstreamMessage = "提醒服務暫時未能連線，請稍後再試",
+                defaultPushMessage = "推送通知服務暫時不可用，未能完成裝置註冊，請稍後再試",
+            )
             else -> BusAlertsApiResult.NetworkError(
                 extractErrorMessage(response.body) ?: "裝置註冊失敗（HTTP ${response.statusCode}）"
             )
@@ -215,18 +225,32 @@ class BusAlertsApiClient(
         ) ?: return BusAlertsApiResult.NetworkError("無法取消提醒，請稍後再試")
 
         return when (response.statusCode) {
-            200, 204 -> {
-                val parsed = if (response.body.isNotBlank()) parseAlertRecord(response.body) else null
-                BusAlertsApiResult.Success(parsed, response.statusCode)
+            204 -> BusAlertsApiResult.Success(null, 204)
+            200 -> {
+                val parsed = parseAlertRecord(response.body)
+                if (parsed != null) {
+                    BusAlertsApiResult.Success(parsed, 200)
+                } else {
+                    BusAlertsApiResult.NetworkError("伺服器取消回應格式異常")
+                }
             }
-            404 -> BusAlertsApiResult.NotFound(extractErrorMessage(response.body) ?: "找不到此提醒")
+            404 -> BusAlertsApiResult.NotFound(extractServerMessage(response.body) ?: "找不到此提醒")
             409 -> BusAlertsApiResult.Conflict(
                 currentAlert = parseAlertRecord(response.body),
-                message = extractErrorMessage(response.body) ?: "提醒正在傳送中，未能取消",
+                message = extractServerMessage(response.body) ?: "提醒正在傳送中，未能取消",
             )
-            401, 403 -> BusAlertsApiResult.AuthError(response.statusCode, "裝置驗證失敗（HTTP ${response.statusCode}）")
-            429 -> BusAlertsApiResult.RateLimited("請求過於頻密，請稍後再試")
-            503 -> BusAlertsApiResult.UpstreamUnavailable("提醒服務暫時未能連線")
+            401, 403 -> BusAlertsApiResult.AuthError(
+                response.statusCode,
+                extractServerMessage(response.body) ?: "裝置驗證失敗（HTTP ${response.statusCode}）",
+            )
+            429 -> BusAlertsApiResult.RateLimited(
+                extractServerMessage(response.body) ?: "請求過於頻密，請稍後再試",
+            )
+            503 -> map503(
+                body = response.body,
+                defaultUpstreamMessage = "提醒服務暫時未能連線",
+                defaultPushMessage = "推送通知服務暫時不可用，請稍後再試",
+            )
             else -> BusAlertsApiResult.NetworkError(
                 extractErrorMessage(response.body) ?: "取消提醒失敗（HTTP ${response.statusCode}）"
             )
@@ -263,17 +287,26 @@ class BusAlertsApiClient(
                 BusAlertsApiResult.NetworkError("伺服器回應格式異常")
             }
         }
-        401, 403 -> BusAlertsApiResult.AuthError(response.statusCode, "裝置驗證失敗（HTTP ${response.statusCode}）")
-        404 -> BusAlertsApiResult.NotFound(extractErrorMessage(response.body) ?: "找不到此提醒")
+        401, 403 -> BusAlertsApiResult.AuthError(
+            response.statusCode,
+            extractServerMessage(response.body) ?: "裝置驗證失敗（HTTP ${response.statusCode}）",
+        )
+        404 -> BusAlertsApiResult.NotFound(extractServerMessage(response.body) ?: "找不到此提醒")
         409 -> BusAlertsApiResult.Conflict(
             currentAlert = parseAlertRecord(response.body),
-            message = extractErrorMessage(response.body) ?: "提醒狀態已變更或參數衝突",
+            message = extractServerMessage(response.body) ?: "提醒狀態已變更或參數衝突",
         )
         422 -> BusAlertsApiResult.ValidationError(
             extractErrorMessage(response.body) ?: "未能核對路線與車站資料（請由車站清單選擇準確站序）"
         )
-        429 -> BusAlertsApiResult.RateLimited("已達提醒上限或請求過密，請稍後再試")
-        503 -> BusAlertsApiResult.UpstreamUnavailable("九巴數據或提醒服務暫時未能連線，未有設定提醒")
+        429 -> BusAlertsApiResult.RateLimited(
+            extractServerMessage(response.body) ?: "已達提醒上限或請求過密，請稍後再試",
+        )
+        503 -> map503(
+            body = response.body,
+            defaultUpstreamMessage = "九巴數據或提醒服務暫時未能連線，未有設定提醒",
+            defaultPushMessage = "推送通知服務暫時不可用，未有設定提醒，請稍後再試",
+        )
         else -> {
             if (allowEmptyCancel && response.statusCode == 204) {
                 BusAlertsApiResult.NotFound("已取消")
@@ -322,16 +355,47 @@ class BusAlertsApiClient(
         )
     }
 
-    private fun extractErrorMessage(rawJson: String): String? {
+    private fun map503(
+        body: String,
+        defaultUpstreamMessage: String,
+        defaultPushMessage: String,
+    ): BusAlertsApiResult<Nothing> {
+        val errorCode = extractErrorCode(body)?.lowercase()
+        val serverMessage = extractServerMessage(body)
+        return if (errorCode == "push_unavailable") {
+            val message = if (serverMessage != null) {
+                "推送通知服務暫時不可用：$serverMessage"
+            } else {
+                defaultPushMessage
+            }
+            BusAlertsApiResult.PushUnavailable(message)
+        } else {
+            BusAlertsApiResult.UpstreamUnavailable(serverMessage ?: defaultUpstreamMessage)
+        }
+    }
+
+    private fun extractServerMessage(rawJson: String): String? {
         if (rawJson.isBlank()) return null
         val root = try {
             json.parseToJsonElement(rawJson) as? JsonObject
         } catch (_: Exception) {
             null
         } ?: return null
-        return root.stringOrNull("message")?.takeIf { it.isNotBlank() }
-            ?: root.stringOrNull("error")?.takeIf { it.isNotBlank() }
+        return root.stringOrNull("message")?.trim()?.takeIf { it.isNotEmpty() }
     }
+
+    private fun extractErrorCode(rawJson: String): String? {
+        if (rawJson.isBlank()) return null
+        val root = try {
+            json.parseToJsonElement(rawJson) as? JsonObject
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        return root.stringOrNull("error")?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractErrorMessage(rawJson: String): String? =
+        extractServerMessage(rawJson) ?: extractErrorCode(rawJson)
 
     private fun JsonObject.stringOrNull(key: String): String? {
         val elem: JsonElement = this[key] ?: return null

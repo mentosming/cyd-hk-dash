@@ -15,11 +15,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Notifications
@@ -36,16 +42,26 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
 import com.kmai.hkcardash.alerts.BusAlertCanonical
 import com.kmai.hkcardash.alerts.BusAlertConfig
 import com.kmai.hkcardash.alerts.BusAlertNotificationHelper
@@ -91,11 +107,23 @@ fun BusAlertBellChip(
         else -> "提醒"
     }
 
+    val accessibilityLabel = when {
+        isArmed && record != null -> "已設定提前 ${record.leadMinutes} 分鐘到站提醒"
+        isSending -> "到站提醒傳送中"
+        else -> "設定到站提醒"
+    }
+
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = containerColor,
         border = border,
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = accessibilityLabel
+            }
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
@@ -104,7 +132,7 @@ fun BusAlertBellChip(
         ) {
             Icon(
                 imageVector = if (isArmed || isSending) Icons.Default.Notifications else Icons.Outlined.Notifications,
-                contentDescription = "到站提醒",
+                contentDescription = null,
                 tint = contentColor,
                 modifier = Modifier.size(15.dp),
             )
@@ -141,22 +169,36 @@ fun BusAlertBellIconButton(
         else -> HkPalette.PaleSalmonChip
     }
     val tint = if (isArmed || isSending) Color.White else HkPalette.DarkInk
+    val accessibilityLabel = when {
+        isArmed -> "已設定到站提醒"
+        isSending -> "到站提醒傳送中"
+        else -> "設定到站提醒"
+    }
 
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = containerColor,
-        border = if (isArmed || isSending) null else BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.3f)),
+    Box(
         modifier = modifier
-            .size(32.dp)
-            .clickable(onClick = onClick),
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = accessibilityLabel
+            }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = if (isArmed || isSending) Icons.Default.Notifications else Icons.Outlined.Notifications,
-                contentDescription = if (isArmed) "已設定到站提醒" else "設定到站提醒",
-                tint = tint,
-                modifier = Modifier.size(16.dp),
-            )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = containerColor,
+            border = if (isArmed || isSending) null else BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.3f)),
+            modifier = Modifier.size(32.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (isArmed || isSending) Icons.Default.Notifications else Icons.Outlined.Notifications,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
@@ -180,11 +222,12 @@ fun BusAlertBottomSheet(
     val target = sheetState.target ?: return
     val context = LocalContext.current
     val modalSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scrollState = rememberScrollState()
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        onPermissionResult(granted)
+        onPermissionResult(granted && BusAlertNotificationHelper.canPostNotifications(context))
     }
 
     val effectiveState = existingRecord?.effectiveState(nowEpochMillis)
@@ -202,6 +245,7 @@ fun BusAlertBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(scrollState)
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
@@ -215,6 +259,7 @@ fun BusAlertBottomSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "單次到站提醒",
+                        modifier = Modifier.semantics { heading() },
                         fontFamily = YaugakDisplayFontFamily,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Black,
@@ -354,13 +399,15 @@ fun BusAlertBottomSheet(
                 )
             }
 
-            // Permission denied notice with Settings shortcut
+            // Permission denied or disabled notification channel notice with Settings shortcut
             if (sheetState.permissionDenied) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = HkPalette.StaleAmberTint,
                     border = BorderStroke(1.dp, HkPalette.StaleAmber.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -373,24 +420,43 @@ fun BusAlertBottomSheet(
                             color = HkPalette.DarkInk,
                         )
                         Text(
-                            text = "香港有格需要通知權限才能顯示巴士到站提醒。",
+                            text = "香港有格需要通知權限及啟用「巴士到站提醒」通知頻道才能顯示提醒。",
                             fontSize = 12.sp,
                             color = HkPalette.MutedInk,
                         )
                         OutlinedButton(
                             onClick = {
-                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                val appEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                                val channelDisabled = appEnabled && !BusAlertNotificationHelper.isAlertChannelEnabled(context)
+                                val primaryIntent = if (channelDisabled) {
+                                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        putExtra(Settings.EXTRA_CHANNEL_ID, BusAlertNotificationHelper.CHANNEL_ID)
+                                    }
+                                } else {
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
                                 }
                                 try {
-                                    context.startActivity(intent)
+                                    context.startActivity(primaryIntent)
                                 } catch (_: Exception) {
-                                    // Ignore if settings activity is unavailable
+                                    if (channelDisabled) {
+                                        val fallbackIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                        try {
+                                            context.startActivity(fallbackIntent)
+                                        } catch (_: Exception) {
+                                            // Ignore if settings activity is unavailable
+                                        }
+                                    }
                                 }
                             },
+                            modifier = Modifier.heightIn(min = 48.dp),
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.4f)),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         ) {
                             Text(
                                 text = "前往通知設定",
@@ -410,6 +476,7 @@ fun BusAlertBottomSheet(
                     containerColor = HkPalette.VermilionSoft,
                     borderColor = HkPalette.Vermilion.copy(alpha = 0.45f),
                     titleColor = HkPalette.VermilionDeep,
+                    liveAnnounce = true,
                 )
             }
 
@@ -420,6 +487,7 @@ fun BusAlertBottomSheet(
                     containerColor = HkPalette.LiveJadeTint,
                     borderColor = HkPalette.LiveJade.copy(alpha = 0.45f),
                     titleColor = HkPalette.LiveJade,
+                    liveAnnounce = true,
                 )
             }
 
@@ -433,7 +501,9 @@ fun BusAlertBottomSheet(
                         color = HkPalette.DarkInk,
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         BusAlertCanonical.VALID_LEAD_MINUTES.forEach { minutes ->
@@ -447,12 +517,16 @@ fun BusAlertBottomSheet(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable(enabled = !isBusy) {
-                                        onSelectLeadMinutes(minutes)
-                                    },
+                                    .heightIn(min = 48.dp)
+                                    .selectable(
+                                        selected = selected,
+                                        enabled = !isBusy,
+                                        role = Role.RadioButton,
+                                        onClick = { onSelectLeadMinutes(minutes) },
+                                    ),
                             ) {
                                 Box(
-                                    modifier = Modifier.padding(vertical = 12.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
@@ -460,6 +534,7 @@ fun BusAlertBottomSheet(
                                         fontFamily = YaugakDisplayFontFamily,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.ExtraBold,
+                                        textAlign = TextAlign.Center,
                                         color = if (selected) Color.White else HkPalette.DarkInk,
                                     )
                                 }
@@ -475,13 +550,15 @@ fun BusAlertBottomSheet(
                     Button(
                         onClick = onCancelAlert,
                         enabled = config.isFullyConfigured && !isBusy,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = HkPalette.Vermilion,
                             contentColor = Color.White,
                         ),
-                        contentPadding = PaddingValues(vertical = 13.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
                     ) {
                         if (sheetState.isCancelling) {
                             CircularProgressIndicator(
@@ -490,24 +567,37 @@ fun BusAlertBottomSheet(
                                 color = Color.White,
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("正在取消提醒…", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                            Text(
+                                text = "正在取消提醒…",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp,
+                                textAlign = TextAlign.Center,
+                            )
                         } else {
-                            Text("取消到站提醒", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                            Text(
+                                text = "取消到站提醒",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                     }
                 }
                 isSending -> {
                     OutlinedButton(
                         onClick = onDismiss,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.2.dp, HkPalette.DarkInk),
-                        contentPadding = PaddingValues(vertical = 12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     ) {
                         Text(
                             text = "通知傳送中，關閉視窗",
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
+                            textAlign = TextAlign.Center,
                             color = HkPalette.DarkInk,
                         )
                     }
@@ -517,21 +607,25 @@ fun BusAlertBottomSheet(
                         onClick = {
                             if (
                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !BusAlertNotificationHelper.hasNotificationPermission(context)
+                                !BusAlertNotificationHelper.hasRuntimeNotificationPermission(context)
                             ) {
                                 permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else if (!BusAlertNotificationHelper.canPostNotifications(context)) {
+                                onPermissionResult(false)
                             } else {
                                 onConfirmArm()
                             }
                         },
                         enabled = config.isFullyConfigured && target.isValidForBackend && !isBusy,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = HkPalette.TrafficBlue,
                             contentColor = Color.White,
                         ),
-                        contentPadding = PaddingValues(vertical = 13.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
                     ) {
                         if (sheetState.isSubmitting) {
                             CircularProgressIndicator(
@@ -540,7 +634,12 @@ fun BusAlertBottomSheet(
                                 color = Color.White,
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("正在向伺服器確認…", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                            Text(
+                                text = "正在向伺服器確認…",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp,
+                                textAlign = TextAlign.Center,
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Notifications,
@@ -552,6 +651,7 @@ fun BusAlertBottomSheet(
                                 text = "設定單次提醒（提前 ${sheetState.selectedLeadMinutes} 分鐘）",
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.sp,
+                                textAlign = TextAlign.Center,
                             )
                         }
                     }
@@ -620,12 +720,21 @@ private fun AlertNoticeBanner(
     containerColor: Color,
     borderColor: Color,
     titleColor: Color,
+    liveAnnounce: Boolean = false,
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = containerColor,
         border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (liveAnnounce) {
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                } else {
+                    Modifier
+                }
+            ),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),

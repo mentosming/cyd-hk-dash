@@ -302,9 +302,12 @@ data class BusAlertRecord(
 }
 
 /**
- * Validated FCM data-only push payload for a one-shot bus arrival alert.
+ * Validated FCM data-only push payload for a one-shot bus arrival alert (wire v1).
  */
 data class BusAlertPushPayload(
+    val type: String,
+    val version: Int,
+    val eventId: String,
     val alertId: String,
     val route: String,
     val stopId: String,
@@ -329,23 +332,55 @@ data class BusAlertPushPayload(
         )
 
     companion object {
+        const val WIRE_TYPE = "bus_arrival_alert"
+        const val WIRE_VERSION = 1
+        private const val WIRE_VERSION_STR = "1"
         private const val MAX_STOP_NAME_LENGTH = 120
 
+        private val UUID_V4_REGEX = Regex(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+        )
+        private val POSITIVE_INT_STRING_REGEX = Regex("^[1-9][0-9]*$")
+
+        private fun normalizeUuidV4(raw: String?): String? {
+            val candidate = raw?.trim() ?: return null
+            return candidate.lowercase().takeIf { UUID_V4_REGEX.matches(candidate) }
+        }
+
         /**
-         * Parses all FCM v1 data fields as strings, validates every field against
-         * canonical KMB route/stop helpers, and drops stale or expired pushes.
+         * Parses all FCM v1 data fields as strings, validates exact wire v1 contract values
+         * (`type=bus_arrival_alert`, `version=1`, UUIDv4 `eventId` and `alertId`, canonical
+         * KMB route/direction/stop/serviceType/stopSequence/timestamps), and drops malformed,
+         * stale, or expired pushes.
          */
         fun parseAndValidate(
             data: Map<String, String>,
             nowEpochMillis: Long,
         ): BusAlertPushPayload? {
-            val alertId = BusAlertCanonical.normalizeUuid(data["alertId"]) ?: return null
+            val type = data["type"]?.trim() ?: return null
+            if (type != WIRE_TYPE) return null
+
+            val versionRaw = data["version"]?.trim() ?: return null
+            if (versionRaw != WIRE_VERSION_STR) return null
+
+            val eventId = normalizeUuidV4(data["eventId"]) ?: return null
+            val alertId = normalizeUuidV4(data["alertId"]) ?: return null
             val route = BusAlertCanonical.normalizeRoute(data["route"]) ?: return null
             val stopId = BusAlertCanonical.normalizeStopId(data["stopId"]) ?: return null
             val direction = BusAlertCanonical.normalizeDirection(data["direction"]) ?: return null
-            val serviceType = BusAlertCanonical.normalizeServiceType(data["serviceType"]) ?: return null
-            val (seqValid, stopSequence) = BusAlertCanonical.parseOptionalStopSequence(data["stopSequence"])
-            if (!seqValid) return null
+
+            val serviceTypeRaw = data["serviceType"]?.trim() ?: return null
+            if (!POSITIVE_INT_STRING_REGEX.matches(serviceTypeRaw)) return null
+            val serviceType = BusAlertCanonical.normalizeServiceType(serviceTypeRaw) ?: return null
+
+            val rawStopSequence = data["stopSequence"]
+            val stopSequence = if (rawStopSequence == null || rawStopSequence.isBlank()) {
+                null
+            } else {
+                val trimmedSeq = rawStopSequence.trim()
+                if (!POSITIVE_INT_STRING_REGEX.matches(trimmedSeq)) return null
+                trimmedSeq.toIntOrNull()?.takeIf { it >= 1 } ?: return null
+            }
 
             val etaAtRaw = data["etaAt"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val etaAtEpochMillis = BusAlertCanonical.parseIsoEpochMillis(etaAtRaw) ?: return null
@@ -364,6 +399,9 @@ data class BusAlertPushPayload(
             if (etaAtEpochMillis < nowEpochMillis - BusAlertCanonical.STALE_ETA_GRACE_MS) return null
 
             return BusAlertPushPayload(
+                type = WIRE_TYPE,
+                version = WIRE_VERSION,
+                eventId = eventId,
                 alertId = alertId,
                 route = route,
                 stopId = stopId,

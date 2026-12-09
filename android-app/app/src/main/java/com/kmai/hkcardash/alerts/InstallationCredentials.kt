@@ -56,15 +56,26 @@ data class InstallationCredentials(
 
 @Serializable
 data class TokenRegistrationState(
+    val registeredInstallId: String? = null,
     val registeredToken: String? = null,
     val registeredBaseUrl: String? = null,
     val cachedFcmToken: String? = null,
 )
 
 @Serializable
+data class PendingArmAttempt(
+    val targetKey: String,
+    val installId: String,
+    val alertId: String,
+    val leadMinutes: Int,
+    val stopSequence: Int? = null,
+)
+
+@Serializable
 internal data class PersistedBusAlertsBundle(
     val registration: TokenRegistrationState = TokenRegistrationState(),
     val alertsByTargetKey: Map<String, BusAlertRecord> = emptyMap(),
+    val pendingAttemptsByTargetKey: Map<String, PendingArmAttempt> = emptyMap(),
 )
 
 /**
@@ -77,6 +88,8 @@ interface BusAlertStorage {
     fun saveRegistrationState(state: TokenRegistrationState)
     fun readAllAlerts(): Map<String, BusAlertRecord>
     fun saveAllAlerts(alerts: Map<String, BusAlertRecord>)
+    fun readPendingAttempts(): Map<String, PendingArmAttempt> = emptyMap()
+    fun savePendingAttempts(attempts: Map<String, PendingArmAttempt>) {}
 }
 
 /**
@@ -132,6 +145,15 @@ class DevicePrivateBusAlertStorage(
         writeBundleLocked(current.copy(alertsByTargetKey = alerts))
     }
 
+    override fun readPendingAttempts(): Map<String, PendingArmAttempt> = synchronized(lock) {
+        readBundleLocked().pendingAttemptsByTargetKey
+    }
+
+    override fun savePendingAttempts(attempts: Map<String, PendingArmAttempt>) = synchronized(lock) {
+        val current = readBundleLocked()
+        writeBundleLocked(current.copy(pendingAttemptsByTargetKey = attempts))
+    }
+
     private fun readCredentialsLocked(): InstallationCredentials? {
         if (encryptedCredsFile.isFile) {
             val decrypted = try {
@@ -173,6 +195,9 @@ class DevicePrivateBusAlertStorage(
             }
         } else {
             atomicWriteBytes(fallbackCredsFile, encoded.toByteArray(Charsets.UTF_8))
+            if (encryptedCredsFile.exists()) {
+                encryptedCredsFile.delete()
+            }
         }
     }
 

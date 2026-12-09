@@ -2,21 +2,24 @@ package com.kmai.hkcardash.alerts
 
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Clock
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 
 class BusAlertRepositoryTest {
 
     private class InMemoryBusAlertStorage(
-        private val creds: InstallationCredentials = InstallationCredentials.generate(),
+        var creds: InstallationCredentials = InstallationCredentials.generate(),
     ) : BusAlertStorage {
         var registration = TokenRegistrationState()
         var alerts = emptyMap<String, BusAlertRecord>()
+        var pendingAttempts = emptyMap<String, PendingArmAttempt>()
 
         override fun getOrCreateCredentials(): InstallationCredentials = creds
         override fun readRegistrationState(): TokenRegistrationState = registration
@@ -27,10 +30,20 @@ class BusAlertRepositoryTest {
         override fun saveAllAlerts(alerts: Map<String, BusAlertRecord>) {
             this.alerts = alerts
         }
+        override fun readPendingAttempts(): Map<String, PendingArmAttempt> = pendingAttempts
+        override fun savePendingAttempts(attempts: Map<String, PendingArmAttempt>) {
+            this.pendingAttempts = attempts
+        }
     }
 
     private class StubTokenProvider(var token: String?) : FcmTokenProvider {
         override suspend fun getToken(): String? = token
+    }
+
+    private class MutableClock(var currentInstant: Instant) : Clock() {
+        override fun getZone(): ZoneId = ZoneOffset.UTC
+        override fun withZone(zone: ZoneId): Clock = this
+        override fun instant(): Instant = currentInstant
     }
 
     private val configured = BusAlertConfig(
@@ -52,6 +65,25 @@ class BusAlertRepositoryTest {
     )
 
     private val fixedClock = Clock.fixed(Instant.parse("2026-12-09T01:25:00Z"), ZoneOffset.UTC)
+
+    private fun alertJson(
+        id: String,
+        state: String,
+        leadMinutes: Int = 5,
+        expiresAt: String = "2026-12-09T02:20:00Z",
+    ): String = """
+        {
+          "id": "$id",
+          "state": "$state",
+          "expiresAt": "$expiresAt",
+          "stopId": "B3E60EE895DBBF06",
+          "route": "1A",
+          "direction": "O",
+          "serviceType": 1,
+          "stopSequence": 4,
+          "leadMinutes": $leadMinutes
+        }
+    """.trimIndent()
 
     @Test
     fun missingConfigAndMissingTokenFailExplicitlyWithoutNetworkCalls() = runTest {
@@ -108,22 +140,7 @@ class BusAlertRepositoryTest {
                         return BusAlertsHttpResponse(503, """{"error":"upstream_unavailable"}""")
                     }
                     val alertId = url.substringAfterLast('/')
-                    return BusAlertsHttpResponse(
-                        201,
-                        """
-                        {
-                          "id": "$alertId",
-                          "state": "armed",
-                          "expiresAt": "2026-12-09T02:20:00Z",
-                          "stopId": "B3E60EE895DBBF06",
-                          "route": "1A",
-                          "direction": "O",
-                          "serviceType": 1,
-                          "stopSequence": 4,
-                          "leadMinutes": 5
-                        }
-                        """.trimIndent(),
-                    )
+                    return BusAlertsHttpResponse(201, alertJson(alertId, "armed", 5))
                 }
                 return BusAlertsHttpResponse(200, """{"ok":true}""")
             }
@@ -143,17 +160,355 @@ class BusAlertRepositoryTest {
             uuidGenerator = { uuids.removeFirst() },
         )
 
-        // First attempt hits 503: must NOT mark armed
         val first = repo.armAlert(sampleTarget, 5)
         assertTrue(first is BusAlertActionResult.Error)
         assertNull(repo.currentRecordFor(sampleTarget.targetKey))
 
-        // Retry with same leadMinutes: MUST reuse the exact same alertId
         val second = repo.armAlert(sampleTarget, 5)
         assertTrue(second is BusAlertActionResult.Confirmed)
         assertEquals(2, alertUrls.size)
         assertEquals(alertUrls[0], alertUrls[1])
         assertEquals(BusAlertState.ARMED, repo.currentRecordFor(sampleTarget.targetKey)?.state)
+    }
+
+    @Test
+    fun put2xxNonArmedStatesDoNotPromiseNewArm() = runTest {
+        val statesToReject = listOf("sending", "sent", "expired", "cancelled", "failed")
+        for (wireState in statesToReject) {
+            val alertId = "11111111-2222-4333-8444-555555555555"
+            val transport = object : BusAlertsHttpTransport {
+                override suspend fun request(
+                    method: String,
+                    url: String,
+                    bearerSecret: String,
+                    jsonBody: String?,
+                ): BusAlertsHttpResponse =
+                    if (url.contains("/alerts/")) {
+                        BusAlertsHttpResponse(200, alertJson(alertId, wireState, 5))
+                    } else {
+                        BusAlertsHttpResponse(200, """{"ok":true}""")
+                    }
+            }
+            val repo = BusAlertRepository(
+                config = configured,
+                storage = InMemoryBusAlertStorage(),
+                tokenProvider = StubTokenProvider("fcm-token-1"),
+                apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+                clock = fixedClock,
+                uuidGenerator = { alertId },
+            )
+
+            val res = repo.armAlert(sampleTarget, 5)
+            assertTrue("Expected Error for PUT 200 $wireState", res is BusAlertActionResult.Error)
+            assertEquals(
+                BusAlertState.fromWire(wireState),
+                repo.currentRecordFor(sampleTarget.targetKey)?.state,
+            )
+        }
+    }
+
+    @Test
+    fun deleteConfirmedOnlyWhenActualCancelledAnd404DemotesOrRemovesActiveLock() = runTest {
+        val alertId = "11111111-2222-4333-8444-555555555555"
+        var deleteResponse = BusAlertsHttpResponse(200, alertJson(alertId, "sent", 5))
+        val transport = object : BusAlertsHttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                bearerSecret: String,
+                jsonBody: String?,
+            ): BusAlertsHttpResponse = when {
+                method == "PUT" && url.contains("/alerts/") ->
+                    BusAlertsHttpResponse(201, alertJson(alertId, "armed", 5))
+                method == "DELETE" && url.contains("/alerts/") -> deleteResponse
+                else -> BusAlertsHttpResponse(200, """{"ok":true}""")
+            }
+        }
+        val repo = BusAlertRepository(
+            config = configured,
+            storage = InMemoryBusAlertStorage(),
+            tokenProvider = StubTokenProvider("fcm-token-1"),
+            apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+            clock = fixedClock,
+            uuidGenerator = { alertId },
+        )
+
+        assertTrue(repo.armAlert(sampleTarget, 5) is BusAlertActionResult.Confirmed)
+
+        // DELETE 200 with state=sent must NOT confirm cancellation
+        val nonCancelledRes = repo.cancelAlert(sampleTarget.targetKey)
+        assertTrue(nonCancelledRes is BusAlertActionResult.Error)
+        assertEquals(BusAlertState.SENT, repo.currentRecordFor(sampleTarget.targetKey)?.state)
+
+        // Re-arm and test DELETE 404 removes phantom ARMED instead of locking forever
+        assertTrue(repo.armAlert(sampleTarget, 5) is BusAlertActionResult.Confirmed)
+        deleteResponse = BusAlertsHttpResponse(404, """{"error":"not_found"}""")
+        val delete404Res = repo.cancelAlert(sampleTarget.targetKey)
+        assertTrue(delete404Res is BusAlertActionResult.Error)
+        assertNull(repo.currentRecordFor(sampleTarget.targetKey))
+    }
+
+    @Test
+    fun get404DemotesExpiredArmedAndRemovesPhantomActiveAlerts() = runTest {
+        val storage = InMemoryBusAlertStorage()
+        val activeSending = BusAlertRecord(
+            id = "11111111-2222-4333-8444-555555555555",
+            state = BusAlertState.SENDING,
+            expiresAtIso = "2026-12-09T02:20:00Z",
+            expiresAtEpochMillis = Instant.parse("2026-12-09T02:20:00Z").toEpochMilli(),
+            stopId = "B3E60EE895DBBF06",
+            route = "1A",
+            direction = "O",
+            serviceType = 1,
+            stopSequence = 4,
+            leadMinutes = 5,
+        )
+        storage.alerts = mapOf(activeSending.targetKey to activeSending)
+
+        val transport = object : BusAlertsHttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                bearerSecret: String,
+                jsonBody: String?,
+            ): BusAlertsHttpResponse = BusAlertsHttpResponse(404, """{"error":"not_found"}""")
+        }
+        val repo = BusAlertRepository(
+            config = configured,
+            storage = storage,
+            tokenProvider = StubTokenProvider("fcm-token-1"),
+            apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+            clock = fixedClock,
+        )
+
+        val reconciled = repo.reconcileAlert(activeSending.targetKey)
+        assertNull(reconciled)
+        assertNull(repo.currentRecordFor(activeSending.targetKey))
+    }
+
+    @Test
+    fun sendingBoundedReconcileStopsAtCapWithoutAssumingCancelOrSent() = runTest {
+        val alertId = "11111111-2222-4333-8444-555555555555"
+        val storage = InMemoryBusAlertStorage()
+        val sendingRecord = BusAlertRecord(
+            id = alertId,
+            state = BusAlertState.SENDING,
+            expiresAtIso = "2026-12-09T01:30:00Z",
+            expiresAtEpochMillis = Instant.parse("2026-12-09T01:30:00Z").toEpochMilli(),
+            stopId = "B3E60EE895DBBF06",
+            route = "1A",
+            direction = "O",
+            serviceType = 1,
+            stopSequence = 4,
+            leadMinutes = 5,
+        )
+        storage.alerts = mapOf(sendingRecord.targetKey to sendingRecord)
+
+        var getCalls = 0
+        val transport = object : BusAlertsHttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                bearerSecret: String,
+                jsonBody: String?,
+            ): BusAlertsHttpResponse {
+                getCalls++
+                return BusAlertsHttpResponse(200, alertJson(alertId, "sending", 5, "2026-12-09T01:30:00Z"))
+            }
+        }
+        val clock = MutableClock(Instant.parse("2026-12-09T01:25:00Z"))
+        val repo = BusAlertRepository(
+            config = configured,
+            storage = storage,
+            tokenProvider = StubTokenProvider("fcm-token-1"),
+            apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+            clock = clock,
+        )
+
+        repeat(10) {
+            clock.currentInstant = clock.currentInstant.plusSeconds(20)
+            repo.reconcileForegroundAlerts(forceSendingPoll = false)
+        }
+
+        assertEquals(BusAlertRepository.MAX_SENDING_RECONCILE_ATTEMPTS, getCalls)
+        assertFalse(repo.hasPendingForegroundReconcileWork())
+        // Must NEVER unilaterally claim SENT or CANCELLED
+        assertEquals(BusAlertState.SENDING, repo.currentRecordFor(sendingRecord.targetKey)?.state)
+    }
+
+    @Test
+    fun pushNeverOverwritesPreviouslyCancelledState() = runTest {
+        val alertId = "11111111-2222-4333-8444-555555555555"
+        val transport = object : BusAlertsHttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                bearerSecret: String,
+                jsonBody: String?,
+            ): BusAlertsHttpResponse = when {
+                method == "PUT" && url.contains("/alerts/") ->
+                    BusAlertsHttpResponse(201, alertJson(alertId, "armed", 5))
+                method == "DELETE" && url.contains("/alerts/") ->
+                    BusAlertsHttpResponse(200, alertJson(alertId, "cancelled", 5))
+                else -> BusAlertsHttpResponse(200, """{"ok":true}""")
+            }
+        }
+        val repo = BusAlertRepository(
+            config = configured,
+            storage = InMemoryBusAlertStorage(),
+            tokenProvider = StubTokenProvider("fcm-token-1"),
+            apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+            clock = fixedClock,
+            uuidGenerator = { alertId },
+        )
+
+        assertTrue(repo.armAlert(sampleTarget, 5) is BusAlertActionResult.Confirmed)
+        assertTrue(repo.cancelAlert(sampleTarget.targetKey) is BusAlertActionResult.Confirmed)
+        assertEquals(BusAlertState.CANCELLED, repo.currentRecordFor(sampleTarget.targetKey)?.state)
+
+        val latePush = BusAlertPushPayload.parseAndValidate(
+            data = mapOf(
+                "type" to "bus_arrival_alert",
+                "version" to "1",
+                "eventId" to "22222222-3333-4444-8555-666666666666",
+                "alertId" to alertId,
+                "route" to "1A",
+                "stopId" to "B3E60EE895DBBF06",
+                "direction" to "O",
+                "serviceType" to "1",
+                "stopSequence" to "4",
+                "etaAt" to "2026-12-09T01:30:00Z",
+                "stopName" to "旺角奶路臣街",
+                "expiresAt" to "2026-12-09T02:20:00Z",
+            ),
+            nowEpochMillis = fixedClock.millis(),
+        )!!
+        repo.onPushDelivered(latePush)
+        assertEquals(BusAlertState.CANCELLED, repo.currentRecordFor(sampleTarget.targetKey)?.state)
+    }
+
+    @Test
+    fun persistsUnknownArmAcrossRestartsAndReconcilesBeforeDifferentLead() = runTest {
+        val alertId1 = "11111111-2222-4333-8444-555555555555"
+        val alertId2 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        val storage = InMemoryBusAlertStorage()
+        val requests = mutableListOf<Pair<String, String>>()
+        var getMode = "fail"
+        var putMode = "fail"
+
+        val transport = object : BusAlertsHttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                bearerSecret: String,
+                jsonBody: String?,
+            ): BusAlertsHttpResponse {
+                requests.add(method to url)
+                return when {
+                    method == "PUT" && url.contains("/v1/installations/") && !url.contains("/alerts/") ->
+                        BusAlertsHttpResponse(200, """{"ok":true}""")
+                    method == "PUT" && url.contains("/alerts/") -> {
+                        if (putMode == "fail") {
+                            BusAlertsHttpResponse(503, """{"error":"push_unavailable","message":"FCM down"}""")
+                        } else {
+                            val id = url.substringAfterLast('/')
+                            val lead = if (jsonBody?.contains("\"leadMinutes\":10") == true) 10 else 5
+                            BusAlertsHttpResponse(201, alertJson(id, "armed", lead))
+                        }
+                    }
+                    method == "GET" && url.contains("/alerts/") -> when (getMode) {
+                        "fail" -> BusAlertsHttpResponse(503, """{"error":"upstream_unavailable"}""")
+                        "404" -> BusAlertsHttpResponse(404, """{"error":"not_found"}""")
+                        else -> BusAlertsHttpResponse(200, alertJson(alertId1, "armed", 5))
+                    }
+                    else -> BusAlertsHttpResponse(404, "")
+                }
+            }
+        }
+
+        // First process run: PUT fails with 503 push_unavailable -> pending attempt persisted
+        val repo1 = BusAlertRepository(
+            config = configured,
+            storage = storage,
+            tokenProvider = StubTokenProvider("fcm-token-1"),
+            apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+            clock = fixedClock,
+            uuidGenerator = { alertId1 },
+        )
+        val firstErr = repo1.armAlert(sampleTarget, 5)
+        assertTrue(firstErr is BusAlertActionResult.Error)
+        assertTrue((firstErr as BusAlertActionResult.Error).message.contains("FCM down"))
+        assertEquals(alertId1, storage.pendingAttempts[sampleTarget.targetKey]?.alertId)
+        assertEquals(5, storage.pendingAttempts[sampleTarget.targetKey]?.leadMinutes)
+        assertEquals(storage.creds.installId, storage.pendingAttempts[sampleTarget.targetKey]?.installId)
+
+        // Simulated restart (new repository sharing storage): trying different lead (10) while GET fails
+        // MUST issue GET for alertId1 and MUST NOT issue PUT for alertId2!
+        val repo2 = BusAlertRepository(
+            config = configured,
+            storage = storage,
+            tokenProvider = StubTokenProvider("fcm-token-1"),
+            apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+            clock = fixedClock,
+            uuidGenerator = { alertId2 },
+        )
+        val blockedDiffLead = repo2.armAlert(sampleTarget, 10)
+        assertTrue(blockedDiffLead is BusAlertActionResult.Error)
+        assertTrue(requests.any { it.first == "GET" && it.second.endsWith("/alerts/$alertId1") })
+        assertFalse(requests.any { it.first == "PUT" && it.second.endsWith("/alerts/$alertId2") })
+        assertEquals(alertId1, storage.pendingAttempts[sampleTarget.targetKey]?.alertId)
+
+        // Once GET returns 404 (not created), creating different lead (10) with fresh alertId2 succeeds
+        getMode = "404"
+        putMode = "ok"
+        val diffLeadOk = repo2.armAlert(sampleTarget, 10)
+        assertTrue(diffLeadOk is BusAlertActionResult.Confirmed)
+        assertEquals(alertId2, (diffLeadOk as BusAlertActionResult.Confirmed).record.id)
+        assertEquals(10, diffLeadOk.record.leadMinutes)
+        assertTrue(storage.pendingAttempts.isEmpty())
+    }
+
+    @Test
+    fun registrationCacheTiedToInstallationIdReRegistersAfterKeystoreLoss() = runTest {
+        val creds1 = InstallationCredentials.generate()
+        val creds2 = InstallationCredentials.generate()
+        val storage = InMemoryBusAlertStorage(creds = creds1)
+        val registeredInstallUrls = mutableListOf<Pair<String, String>>()
+
+        val transport = object : BusAlertsHttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                bearerSecret: String,
+                jsonBody: String?,
+            ): BusAlertsHttpResponse {
+                if (method == "PUT" && !url.contains("/alerts/")) {
+                    registeredInstallUrls.add(url to bearerSecret)
+                    return BusAlertsHttpResponse(200, """{"ok":true}""")
+                }
+                val id = url.substringAfterLast('/')
+                return BusAlertsHttpResponse(201, alertJson(id, "armed", 5))
+            }
+        }
+        val repo = BusAlertRepository(
+            config = configured,
+            storage = storage,
+            tokenProvider = StubTokenProvider("same-fcm-token"),
+            apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+            clock = fixedClock,
+        )
+
+        assertTrue(repo.onTokenRotated("same-fcm-token"))
+        assertEquals(creds1.installId, storage.registration.registeredInstallId)
+
+        // Simulate Keystore loss: storage generates new credentials while registration cache still holds creds1
+        storage.creds = creds2
+        val armed = repo.armAlert(sampleTarget, 5)
+        assertTrue(armed is BusAlertActionResult.Confirmed)
+        assertEquals(2, registeredInstallUrls.size)
+        assertTrue(registeredInstallUrls[1].first.endsWith("/v1/installations/${creds2.installId}"))
+        assertEquals(creds2.secret, registeredInstallUrls[1].second)
+        assertEquals(creds2.installId, storage.registration.registeredInstallId)
     }
 
     @Test
@@ -173,22 +528,7 @@ class BusAlertRepositoryTest {
                 if (method == "PUT" && url.contains("/alerts/")) {
                     val id = url.substringAfterLast('/')
                     seenAlertIds.add(id)
-                    return BusAlertsHttpResponse(
-                        201,
-                        """
-                        {
-                          "id": "$id",
-                          "state": "armed",
-                          "expiresAt": "2026-12-09T02:20:00Z",
-                          "stopId": "B3E60EE895DBBF06",
-                          "route": "1A",
-                          "direction": "O",
-                          "serviceType": 1,
-                          "stopSequence": 4,
-                          "leadMinutes": 5
-                        }
-                        """.trimIndent(),
-                    )
+                    return BusAlertsHttpResponse(201, alertJson(id, "armed", 5))
                 }
                 if (method == "DELETE" && url.contains("/alerts/")) {
                     val id = url.substringAfterLast('/')
@@ -198,17 +538,7 @@ class BusAlertRepositoryTest {
                             """
                             {
                               "message": "提醒正在傳送中，未能取消",
-                              "alert": {
-                                "id": "$id",
-                                "state": "sending",
-                                "expiresAt": "2026-12-09T02:20:00Z",
-                                "stopId": "B3E60EE895DBBF06",
-                                "route": "1A",
-                                "direction": "O",
-                                "serviceType": 1,
-                                "stopSequence": 4,
-                                "leadMinutes": 5
-                              }
+                              "alert": ${alertJson(id, "sending", 5)}
                             }
                             """.trimIndent(),
                         )
@@ -232,14 +562,15 @@ class BusAlertRepositoryTest {
 
         assertTrue(repo.armAlert(sampleTarget, 5) is BusAlertActionResult.Confirmed)
 
-        // Cancel returns 409 sending: must NOT claim cancelled, must preserve SENDING state
         val cancelSending = repo.cancelAlert(sampleTarget.targetKey)
         assertTrue(cancelSending is BusAlertActionResult.Error)
         assertEquals(BusAlertState.SENDING, repo.currentRecordFor(sampleTarget.targetKey)?.state)
 
-        // Simulate push delivered -> terminal SENT state
         val push = BusAlertPushPayload.parseAndValidate(
             data = mapOf(
+                "type" to "bus_arrival_alert",
+                "version" to "1",
+                "eventId" to "33333333-4444-4555-8666-777777777777",
                 "alertId" to alertId1,
                 "route" to "1A",
                 "stopId" to "B3E60EE895DBBF06",
@@ -255,14 +586,12 @@ class BusAlertRepositoryTest {
         repo.onPushDelivered(push)
         assertEquals(BusAlertState.SENT, repo.currentRecordFor(sampleTarget.targetKey)?.state)
 
-        // Re-arming after terminal SENT MUST use a fresh alertId
         val rearm = repo.armAlert(sampleTarget, 5)
         assertTrue(rearm is BusAlertActionResult.Confirmed)
         assertEquals(2, seenAlertIds.size)
         assertNotEquals(seenAlertIds[0], seenAlertIds[1])
         assertEquals(alertId2, seenAlertIds[1])
 
-        // Clean cancel succeeds and preserves CANCELLED state
         cancelMode = "ok"
         val cancelled = repo.cancelAlert(sampleTarget.targetKey)
         assertTrue(cancelled is BusAlertActionResult.Confirmed)
@@ -303,6 +632,7 @@ class BusAlertRepositoryTest {
         assertTrue(registeredBodies[1].contains("token-v2"))
         assertEquals(registeredSecrets[0], registeredSecrets[1])
         assertEquals("token-v2", storage.registration.registeredToken)
+        assertEquals(storage.creds.installId, storage.registration.registeredInstallId)
     }
 
     @Test

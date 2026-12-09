@@ -20,10 +20,15 @@ class BusAlertMessagingService : FirebaseMessagingService() {
         val data = message.data
         if (data.isEmpty()) return
 
+        val nowEpochMillis = System.currentTimeMillis()
         val payload = BusAlertPushPayload.parseAndValidate(
             data = data,
-            nowEpochMillis = System.currentTimeMillis(),
+            nowEpochMillis = nowEpochMillis,
         ) ?: return
+
+        if (!BusAlertNotificationHelper.recordPushEventIfNew(applicationContext, payload, nowEpochMillis)) {
+            return
+        }
 
         BusAlertRuntime.onPushDelivered(applicationContext, payload)
         BusAlertNotificationHelper.showNotification(applicationContext, payload)

@@ -140,6 +140,8 @@ data class BusMapUiState(
     val routeStopsError: String? = null,
     val routeStops: List<KmbRouteStop> = emptyList(),
     val pinnedFeedbackMessage: String? = null,
+    val focusedTargetKey: String? = null,
+    val focusedStopSequence: Int? = null,
 ) {
     val nearbyStops: List<NearbyKmbStop>
         get() = HkGeo.findNearbyStops(
@@ -316,6 +318,68 @@ internal fun canApplyLateStopResolution(
     currentSelectedStopId == targetStopId &&
         currentGeneration == targetGeneration
 
+internal fun canApplyLateExactRouteFocus(
+    currentSelectedStopId: String?,
+    targetStopId: String,
+    currentStopGeneration: Long,
+    targetStopGeneration: Long,
+    currentRouteGeneration: Long,
+    targetRouteGeneration: Long,
+    currentSearchGeneration: Long,
+    targetSearchGeneration: Long,
+    currentSearchQuery: String,
+): Boolean =
+    canApplyLateStopResolution(
+        currentSelectedStopId = currentSelectedStopId,
+        targetStopId = targetStopId,
+        currentGeneration = currentStopGeneration,
+        targetGeneration = targetStopGeneration,
+    ) &&
+        currentRouteGeneration == targetRouteGeneration &&
+        currentSearchGeneration == targetSearchGeneration &&
+        currentSearchQuery.isBlank()
+
+internal data class RouteDirectionResolution(
+    val option: KmbRouteOption?,
+    val errorMessage: String?,
+)
+
+internal fun resolveRouteDirectionOption(
+    allRoutes: List<KmbRouteOption>,
+    routeCode: String,
+    preferredBound: String?,
+    preferredServiceType: String?,
+    requireExactMatch: Boolean,
+): RouteDirectionResolution {
+    val normalizedCode = routeCode.trim().uppercase()
+    val normalizedBound = preferredBound?.trim()?.uppercase()?.takeIf { it == "O" || it == "I" }
+    val normalizedServiceType = preferredServiceType?.trim()?.takeIf { it.isNotEmpty() }
+    val options = allRoutes.filter { it.route.equals(normalizedCode, ignoreCase = true) }
+
+    val exactMatch = options.firstOrNull { opt ->
+        (normalizedBound == null || opt.normalizedBound == normalizedBound) &&
+            (normalizedServiceType == null || opt.serviceType == normalizedServiceType)
+    }
+    if (exactMatch != null) {
+        return RouteDirectionResolution(option = exactMatch, errorMessage = null)
+    }
+    if (requireExactMatch) {
+        val detail = buildList {
+            normalizedBound?.let { add(BusAlertCanonical.directionLabelTc(it)) }
+            normalizedServiceType?.let { add("班次 $it") }
+        }.joinToString(" · ")
+        val message = if (detail.isNotEmpty()) {
+            "找不到路線 $normalizedCode（$detail）的準確資料，已保留目前車站。"
+        } else {
+            "找不到路線 $normalizedCode 的準確資料，已保留目前車站。"
+        }
+        return RouteDirectionResolution(option = null, errorMessage = message)
+    }
+    val fallback = options.firstOrNull { it.normalizedBound == "O" && it.serviceType == "1" }
+        ?: options.firstOrNull()
+    return RouteDirectionResolution(option = fallback, errorMessage = null)
+}
+
 internal fun canPinStopRouteToToday(
     stopRoute: KmbStopRouteEta,
     stop: KmbStopInfo,
@@ -359,10 +423,15 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     private val cameraRequestCounter = AtomicLong(1L)
     private val stopSelectionGeneration = AtomicLong(0L)
     private val stopEtaRequestCounter = AtomicLong(0L)
+    private val routeInspectionGeneration = AtomicLong(0L)
+    private val searchQueryGeneration = AtomicLong(0L)
 
     init {
         observePersistence()
         observeAlerts()
+        viewModelScope.launch {
+            alertRepository.hydrate()
+        }
     }
 
     private fun observeAlerts() {
@@ -409,6 +478,16 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                 while (true) {
                     delay(CLOCK_TICK_INTERVAL_MS)
                     tickClock()
+                }
+            }
+            launch {
+                alertRepository.hydrate()
+                if (alertRepository.config.isFullyConfigured) {
+                    alertRepository.reconcileForegroundAlerts(forceSendingPoll = true)
+                    while (alertRepository.hasPendingForegroundReconcileWork()) {
+                        delay(ALERT_RECONCILE_POLL_INTERVAL_MS)
+                        alertRepository.reconcileForegroundAlerts(forceSendingPoll = false)
+                    }
                 }
             }
             launch {
@@ -512,6 +591,7 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
             route = route,
             bound = bound,
             serviceType = serviceType.toString(),
+            stopSequence = payload.stopSequence,
             fallbackStopNameTc = stopId,
             fallbackStopNameEn = "",
         )
@@ -854,11 +934,20 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         route: String,
         bound: String,
         serviceType: String,
+        stopSequence: Int? = null,
         fallbackStopNameTc: String,
         fallbackStopNameEn: String,
     ) {
         val state = _uiState.value
         val targetStopId = stopId.trim().uppercase()
+        val normalizedServiceType = BusAlertCanonical.normalizeServiceType(serviceType) ?: 1
+        val targetKey = BusAlertCanonical.canonicalTargetKey(
+            route = route,
+            direction = bound,
+            serviceType = normalizedServiceType,
+            stopId = targetStopId,
+        )
+        val normalizedSeq = stopSequence?.takeIf { it >= 1 }
         val cached = api.cachedStop(targetStopId)
             ?: state.busMap.allStops.firstOrNull { it.stopId.equals(targetStopId, ignoreCase = true) }
         val placeholderStop = cached ?: KmbStopInfo(
@@ -868,6 +957,8 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         val targetGeneration = stopSelectionGeneration.incrementAndGet()
+        val targetRouteGeneration = routeInspectionGeneration.incrementAndGet()
+        val targetSearchGeneration = searchQueryGeneration.incrementAndGet()
         mapStopEtaJob?.cancel()
         mapStopEtaJob = null
 
@@ -886,6 +977,9 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                     moveCamera = true,
                     cameraRequest = camReq,
                     clearSearchQuery = true,
+                ).copy(
+                    focusedTargetKey = targetKey,
+                    focusedStopSequence = normalizedSeq,
                 )
             )
         }
@@ -937,22 +1031,30 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+            val latestMap = _uiState.value.busMap
             if (
                 !stillCurrent ||
-                !canApplyLateStopResolution(
-                    currentSelectedStopId = _uiState.value.busMap.selectedStop?.stopId,
+                !canApplyLateExactRouteFocus(
+                    currentSelectedStopId = latestMap.selectedStop?.stopId,
                     targetStopId = targetStopId,
-                    currentGeneration = stopSelectionGeneration.get(),
-                    targetGeneration = targetGeneration,
+                    currentStopGeneration = stopSelectionGeneration.get(),
+                    targetStopGeneration = targetGeneration,
+                    currentRouteGeneration = routeInspectionGeneration.get(),
+                    targetRouteGeneration = targetRouteGeneration,
+                    currentSearchGeneration = searchQueryGeneration.get(),
+                    targetSearchGeneration = targetSearchGeneration,
+                    currentSearchQuery = latestMap.searchQuery,
                 )
             ) {
                 return@launch
             }
-            inspectRouteOnMap(
+            applyInspectedRouteOnMap(
                 routeCode = route,
                 preferredBound = bound,
                 preferredServiceType = serviceType,
                 preserveSelectedStop = true,
+                requireExactMatch = true,
+                clearSearchQuery = false,
             )
         }
     }
@@ -1018,6 +1120,7 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateMapSearchQuery(query: String) {
+        searchQueryGeneration.incrementAndGet()
         _uiState.update {
             it.copy(
                 busMap = it.busMap.copy(
@@ -1087,6 +1190,9 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                     moveCamera = moveCamera,
                     cameraRequest = camReq,
                     clearSearchQuery = false,
+                ).copy(
+                    focusedTargetKey = null,
+                    focusedStopSequence = null,
                 )
             )
         }
@@ -1200,6 +1306,8 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                     stopEtaError = null,
                     stopEtaSnapshot = null,
                     pinnedFeedbackMessage = null,
+                    focusedTargetKey = null,
+                    focusedStopSequence = null,
                 )
             )
         }
@@ -1210,17 +1318,37 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         preferredBound: String? = null,
         preferredServiceType: String? = null,
         preserveSelectedStop: Boolean = false,
+        requireExactMatch: Boolean = false,
+    ) {
+        routeInspectionGeneration.incrementAndGet()
+        applyInspectedRouteOnMap(
+            routeCode = routeCode,
+            preferredBound = preferredBound,
+            preferredServiceType = preferredServiceType,
+            preserveSelectedStop = preserveSelectedStop,
+            requireExactMatch = requireExactMatch,
+            clearSearchQuery = true,
+        )
+    }
+
+    private fun applyInspectedRouteOnMap(
+        routeCode: String,
+        preferredBound: String? = null,
+        preferredServiceType: String? = null,
+        preserveSelectedStop: Boolean = false,
+        requireExactMatch: Boolean = false,
+        clearSearchQuery: Boolean = true,
     ) {
         val normalizedCode = routeCode.trim().uppercase()
         if (normalizedCode.isEmpty()) return
-        val options = _uiState.value.busMap.allRoutes.filter {
-            it.route.equals(normalizedCode, ignoreCase = true)
-        }
-        val chosen = options.firstOrNull { opt ->
-            (preferredBound == null || opt.normalizedBound == preferredBound) &&
-                (preferredServiceType == null || opt.serviceType == preferredServiceType)
-        } ?: options.firstOrNull { it.normalizedBound == "O" && it.serviceType == "1" }
-            ?: options.firstOrNull()
+        val resolution = resolveRouteDirectionOption(
+            allRoutes = _uiState.value.busMap.allRoutes,
+            routeCode = normalizedCode,
+            preferredBound = preferredBound,
+            preferredServiceType = preferredServiceType,
+            requireExactMatch = requireExactMatch,
+        )
+        val chosen = resolution.option
 
         if (!preserveSelectedStop) {
             stopSelectionGeneration.incrementAndGet()
@@ -1234,13 +1362,14 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                 busMap = it.busMap.copy(
                     inspectedRouteCode = normalizedCode,
                     inspectedDirection = chosen,
+                    isLoadingRouteStops = false,
                     routeStops = emptyList(),
-                    routeStopsError = null,
+                    routeStopsError = resolution.errorMessage,
                     selectedStop = if (preserveSelectedStop) it.busMap.selectedStop else null,
                     isLoadingStopEta = if (preserveSelectedStop) it.busMap.isLoadingStopEta else false,
                     stopEtaError = if (preserveSelectedStop) it.busMap.stopEtaError else null,
                     stopEtaSnapshot = if (preserveSelectedStop) it.busMap.stopEtaSnapshot else null,
-                    searchQuery = "",
+                    searchQuery = if (clearSearchQuery) "" else it.busMap.searchQuery,
                     pinnedFeedbackMessage = null,
                 )
             )
@@ -1251,6 +1380,7 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectInspectedRouteDirection(option: KmbRouteOption) {
+        routeInspectionGeneration.incrementAndGet()
         _uiState.update {
             it.copy(
                 busMap = it.busMap.copy(
@@ -1337,6 +1467,7 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearInspectedRoute() {
+        routeInspectionGeneration.incrementAndGet()
         mapRouteStopsJob?.cancel()
         _uiState.update {
             it.copy(
@@ -1424,7 +1555,14 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openAlertSheetForStopRoute(stopRoute: KmbStopRouteEta, stop: KmbStopInfo) {
-        openAlertSheet(BusAlertTarget.fromStopRoute(stopRoute, stop))
+        val base = BusAlertTarget.fromStopRoute(stopRoute, stop)
+        val mapState = _uiState.value.busMap
+        val resolved = if (base.stopSequence == null && mapState.focusedTargetKey == base.targetKey) {
+            base.copy(stopSequence = mapState.focusedStopSequence)
+        } else {
+            base
+        }
+        openAlertSheet(resolved)
     }
 
     fun openAlertSheetForRouteStop(option: KmbRouteOption, stop: KmbRouteStop) {
@@ -1436,16 +1574,18 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         val initialLead = existing?.leadMinutes
             ?.takeIf { it in BusAlertCanonical.VALID_LEAD_MINUTES }
             ?: BusAlertCanonical.DEFAULT_LEAD_MINUTES
-        val shouldReconcile = existing != null &&
+        val shouldShowLoading = existing != null &&
             !existing.state.isTerminal &&
             alertRepository.config.isFullyConfigured
+        val shouldReconcile = alertRepository.config.isFullyConfigured &&
+            (existing == null || !existing.state.isTerminal)
 
         _uiState.update {
             it.copy(
                 alertSheet = BusAlertSheetUiState(
                     target = target,
                     selectedLeadMinutes = initialLead,
-                    isLoadingStatus = shouldReconcile,
+                    isLoadingStatus = shouldShowLoading,
                     isSubmitting = false,
                     isCancelling = false,
                     permissionDenied = false,
@@ -1640,6 +1780,18 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         }?.seq
         if (fromStopEta != null && fromStopEta >= 1) return fromStopEta
 
+        val normalizedServiceType = BusAlertCanonical.normalizeServiceType(serviceType) ?: 1
+        val targetKey = BusAlertCanonical.canonicalTargetKey(
+            route = route,
+            direction = bound,
+            serviceType = normalizedServiceType,
+            stopId = stopId,
+        )
+        if (mapState.focusedTargetKey == targetKey) {
+            val focusedSeq = mapState.focusedStopSequence
+            if (focusedSeq != null && focusedSeq >= 1) return focusedSeq
+        }
+
         val inspected = mapState.inspectedDirection
         if (
             inspected != null &&
@@ -1666,5 +1818,6 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         const val CLOCK_TICK_INTERVAL_MS = 10_000L
         const val AUTO_REFRESH_INTERVAL_MS = 60_000L
+        const val ALERT_RECONCILE_POLL_INTERVAL_MS = 15_000L
     }
 }
