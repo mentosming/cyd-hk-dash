@@ -8,6 +8,9 @@ final class OperatorBusDirectoryTests: XCTestCase {
         let visits = ["alias-a", "alias-b"].map { id in
             OperatorBusVisit(id: id, route: "A41", direction: "O", serviceType: "1", sequence: 4,
                              destination: "機場", routeID: nil)
+        } + ["3", "4"].map { service in
+            OperatorBusVisit(id: "variant-\(service)", route: "A41", direction: "O", serviceType: service, sequence: 4,
+                             destination: "機場", routeID: nil)
         } + [OperatorBusVisit(id: "return", route: "A41", direction: "I", serviceType: "1", sequence: 4,
                               destination: "石門", routeID: nil)]
         let stop = OperatorBusStop(providerID: "pole", nameZh: "青沙公路轉車站", nameEn: "",
@@ -16,11 +19,15 @@ final class OperatorBusDirectoryTests: XCTestCase {
         {"co":"KMB","route":"A41","dir":"O","service_type":1,"seq":4,
          "eta":"2026-12-09T17:30:00+08:00","rmk_tc":"原定班次"}
         """
-        let data = Data("{\"data\":[\(event),\(event)]}".utf8)
+        let sameSchedule = event.replacingOccurrences(of: "\"service_type\":1", with: "\"service_type\":3")
+        let laterSchedule = event.replacingOccurrences(of: "\"service_type\":1", with: "\"service_type\":4")
+            .replacingOccurrences(of: "17:30:00", with: "17:40:00")
+        let data = Data("{\"data\":[\(event),\(event),\(sameSchedule),\(laterSchedule)]}".utf8)
         let now = ISO8601DateFormatter().date(from: "2026-12-09T17:00:00+08:00")!
         let cards = try await directory.arrivals(fromKMB: data, stop: stop, now: now)
-        XCTAssertEqual(cards.map(\.destination), ["機場", "石門"])
-        XCTAssertEqual(cards.map { $0.eta.count }, [1, 0])
+        XCTAssertEqual(cards.map(\.destination), ["機場", "機場", "石門"])
+        XCTAssertEqual(cards.map { $0.eta.count }, [1, 1, 0])
+        XCTAssertNotEqual(cards[0].eta, cards[1].eta)
     }
 
     func testVisitIDsUseCatalogueKey() async throws {

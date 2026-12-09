@@ -412,7 +412,25 @@ private extension OperatorBusDirectory {
             let remark = row.remark.trimmingCharacters(in: .whitespacesAndNewlines)
             if !remark.isEmpty { remarks[key, default: []].append(remark) }
         }
-        return cards(for: stop, dates: dates, remarks: remarks, key: kmbKey)
+        let visitsByID = Dictionary(uniqueKeysWithValues: stop.visits.map { ($0.id, $0) })
+        var shownTimetables = Set<KMBTimetable>()
+        return cards(for: stop, dates: dates, remarks: remarks, key: kmbKey).filter { card in
+            guard !card.eta.isEmpty, let visit = visitsByID[card.id] else { return true }
+            // Long Win can publish the same trip under multiple service types at one pole.
+            return shownTimetables.insert(KMBTimetable(
+                route: card.route, direction: visit.direction.uppercased(), sequence: visit.sequence,
+                destination: card.destination, eta: card.eta, remark: card.remark
+            )).inserted
+        }
+    }
+
+    struct KMBTimetable: Hashable {
+        let route: String
+        let direction: String
+        let sequence: Int
+        let destination: String
+        let eta: [Date]
+        let remark: String?
     }
 
     static func kmbKey(_ visit: OperatorBusVisit) -> String {
