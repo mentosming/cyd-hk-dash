@@ -65,4 +65,54 @@ class KmbApiClientTest {
             requestedUrls.last(),
         )
     }
+
+    @Test
+    fun fetchAllStopsCachesDirectoryAndAvoidsDuplicatePerPinStopCalls() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val fakeTransport = object : KmbHttpTransport {
+            override suspend fun get(url: String): String {
+                requestedUrls.add(url)
+                return when {
+                    url.endsWith("/stop") ->
+                        """{"data":[
+                            {"stop":"ST_OUT","name_tc":"旺角鐵路站","name_en":"MONG KOK","lat":"22.3193","long":"114.1694"},
+                            {"stop":"ST_IN","name_tc":"旺角鐵路站","name_en":"MONG KOK","lat":"22.3195","long":"114.1692"}
+                        ]}"""
+                    url.endsWith("/route-stop/1A/outbound/1") ->
+                        """{"data":[{"stop":"ST_OUT","seq":1}]}"""
+                    url.endsWith("/stop-eta/ST_OUT") ->
+                        """{"generated_timestamp":"2026-07-17T13:00:00+08:00","data":[
+                            {"route":"1A","dir":"O","service_type":1,"eta_seq":1,"dest_tc":"尖沙咀碼頭","eta":"2026-07-17T13:04:00+08:00","rmk_tc":"原定班次"}
+                        ]}"""
+                    else -> error("Unexpected URL: $url")
+                }
+            }
+        }
+        val fixedNow = Instant.parse("2026-07-17T05:00:00Z")
+        val client = KmbApiClient(
+            transport = fakeTransport,
+            clock = Clock.fixed(fixedNow, ZoneOffset.UTC),
+        )
+
+        val firstLoad = client.fetchAllStops()
+        val secondLoad = client.fetchAllStops()
+        assertEquals(2, firstLoad.size)
+        assertEquals(2, secondLoad.size)
+
+        val routeStops = client.fetchStopsForRoute(route = "1A", bound = "O", serviceType = "1")
+        assertEquals(1, routeStops.size)
+        assertEquals("ST_OUT", routeStops[0].stopId)
+        assertEquals(22.3193, routeStops[0].lat!!, 1e-6)
+        assertEquals(114.1694, routeStops[0].lng!!, 1e-6)
+
+        val stopEta = client.fetchStopEta("ST_OUT")
+        assertEquals("ST_OUT", stopEta.stopId)
+        assertEquals(fixedNow.toEpochMilli(), stopEta.fetchedAtEpochMillis)
+        assertEquals(1, stopEta.routes.size)
+        assertEquals("1A|O|1", stopEta.routes[0].key)
+
+        // Verify /stop was fetched exactly once and zero per-pin /stop/{id} calls were issued.
+        assertEquals(1, requestedUrls.count { it.endsWith("/stop") })
+        assertEquals(0, requestedUrls.count { it.contains("/stop/") })
+    }
 }

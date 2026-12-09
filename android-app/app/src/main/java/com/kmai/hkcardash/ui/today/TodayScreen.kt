@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,13 +29,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,12 +47,14 @@ import com.kmai.hkcardash.domain.EvaluatedEta
 import com.kmai.hkcardash.domain.HkTimeFormat
 import com.kmai.hkcardash.ui.components.DoubleDeckerBusArt
 import com.kmai.hkcardash.ui.theme.HkPalette
+import com.kmai.hkcardash.ui.theme.YaugakDisplayFontFamily
 
 @Composable
 fun TodayScreen(
     state: TodayUiState,
     onRefresh: () -> Unit,
     onOpenPicker: () -> Unit,
+    onOpenStopOnMap: () -> Unit,
     onToggleDemo: () -> Unit,
     onExitDemo: () -> Unit,
     onDismissPicker: () -> Unit,
@@ -64,23 +66,25 @@ fun TodayScreen(
     onBackToDirections: () -> Unit,
     onStopQueryChange: (String) -> Unit,
     onSelectStop: (KmbRouteOption, KmbRouteStop) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Scaffold(
-        containerColor = HkPalette.OffWhiteCanvas,
-        topBar = {
-            TodayTopBar(
-                isRefreshing = state.isRefreshing,
-                canRefresh = state.activeSelection != null,
-                isDemoMode = state.isDemoMode,
-                onRefresh = onRefresh,
-                onOpenPicker = onOpenPicker,
-            )
-        },
-    ) { innerPadding ->
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(HkPalette.OffWhiteCanvas),
+    ) {
+        TodayTopBar(
+            isRefreshing = state.isRefreshing,
+            canRefresh = state.activeSelection != null,
+            isDemoMode = state.isDemoMode,
+            onRefresh = onRefresh,
+            onOpenPicker = onOpenPicker,
+        )
+
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+                .weight(1f)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -98,6 +102,8 @@ fun TodayScreen(
                     if (state.activeSelection == null) onOpenPicker() else onRefresh()
                 },
                 onPickStop = onOpenPicker,
+                onOpenStopOnMap = onOpenStopOnMap,
+                onRefresh = onRefresh,
             )
 
             if (state.lastErrorMessage != null && !state.isDemoMode) {
@@ -159,7 +165,8 @@ private fun TodayTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(HkPalette.OffWhiteCanvas)
-            .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 8.dp),
+            .statusBarsPadding()
+            .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -169,20 +176,23 @@ private fun TodayTopBar(
             ) {
                 Text(
                     text = "今日",
+                    fontFamily = YaugakDisplayFontFamily,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Black,
                     color = HkPalette.DarkInk,
                 )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (isDemoMode) HkPalette.DemoInk else HkPalette.TrafficBlueTint,
+                    color = if (isDemoMode) HkPalette.DemoInk else HkPalette.PaleSalmonCard,
+                    border = if (isDemoMode) null else BorderStroke(1.dp, HkPalette.DarkInk),
                 ) {
                     Text(
-                        text = if (isDemoMode) "示範預覽" else "HK CarDash",
+                        text = if (isDemoMode) "示範預覽" else "香港有格",
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        fontFamily = YaugakDisplayFontFamily,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isDemoMode) HkPalette.DemoGold else HkPalette.TrafficBlueDeep,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isDemoMode) HkPalette.DemoGold else HkPalette.DarkInk,
                     )
                 }
             }
@@ -270,22 +280,25 @@ private fun DemoNoticeBanner(
 }
 
 /**
- * Primary hero card styled after the approved HK CarDash vermilion bus card:
- * cream upper zone with bold vermilion route number + double-decker bus artwork,
- * grounded by a vibrant vermilion lower ETA band.
+ * Primary hero station card with the approved 香港有格 pale-salmon bus-board
+ * treatment: distinct route badge, separate destination and stop rows, existing
+ * double-decker artwork, large ETA + next two departures, true last update,
+ * and station task controls (`地圖睇站` / `換站` / `更新`).
  */
 @Composable
 private fun HeroKmbBusCard(
     state: TodayUiState,
     onCardClick: () -> Unit,
     onPickStop: () -> Unit,
+    onOpenStopOnMap: () -> Unit,
+    onRefresh: () -> Unit,
 ) {
     val selection = state.activeSelection
     val evaluated = state.evaluatedEta
 
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = HkPalette.CardCream,
+        color = HkPalette.PaleSalmonCard,
         border = BorderStroke(1.5.dp, HkPalette.DarkInk),
         shadowElevation = 2.dp,
         modifier = Modifier
@@ -293,82 +306,127 @@ private fun HeroKmbBusCard(
             .clickable(onClick = onCardClick),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Upper cream zone
+            // Upper pale-salmon bus-board header: route badge, separate destination & stop, artwork
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp, end = 12.dp, top = 16.dp, bottom = 10.dp),
+                    .padding(start = 18.dp, end = 12.dp, top = 16.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     if (selection == null) {
-                        Text(
-                            text = "KMB",
-                            fontSize = 38.sp,
-                            fontWeight = FontWeight.Black,
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
                             color = HkPalette.Vermilion,
-                            lineHeight = 40.sp,
-                        )
-                        Spacer(Modifier.height(4.dp))
+                            border = BorderStroke(1.2.dp, HkPalette.DarkInk),
+                        ) {
+                            Text(
+                                text = "KMB",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                fontFamily = YaugakDisplayFontFamily,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "尚未揀選九巴路線",
-                            fontSize = 16.sp,
+                            text = "尚未設定今日主站",
+                            fontFamily = YaugakDisplayFontFamily,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = HkPalette.DarkInk,
                         )
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "揀選路線、方向及車站即可顯示 DATA.GOV.HK 實時到站時間",
+                            text = "揀選九巴路線或於「巴士地圖」按「加到今日」即可同步到站時間",
                             fontSize = 12.sp,
                             color = HkPalette.MutedInk,
                         )
                     } else {
+                        // Route badge + direction / demo tags
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = HkPalette.Vermilion,
+                                border = BorderStroke(1.2.dp, HkPalette.DarkInk),
+                            ) {
+                                Text(
+                                    text = selection.route,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                                    fontFamily = YaugakDisplayFontFamily,
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White,
+                                    lineHeight = 28.sp,
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                HeroMetaTag(
+                                    text = "${selection.directionLabelTc} · 班次 ${selection.serviceType}",
+                                    containerColor = HkPalette.PaleSalmonChip,
+                                    contentColor = HkPalette.DarkInk,
+                                )
+                                if (state.isDemoMode) {
+                                    HeroMetaTag(
+                                        text = "示範 · 非實時",
+                                        containerColor = HkPalette.DemoInk,
+                                        contentColor = HkPalette.DemoGold,
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        // Separate Destination row
                         Text(
-                            text = selection.route,
-                            fontSize = 44.sp,
-                            fontWeight = FontWeight.Black,
-                            color = HkPalette.Vermilion,
-                            lineHeight = 46.sp,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = if (selection.destTc.isNotBlank()) "往${selection.destTc}" else selection.directionLabelTc,
-                            fontSize = 17.sp,
+                            text = if (selection.destTc.isNotBlank()) "往 ${selection.destTc}" else selection.directionLabelTc,
+                            fontFamily = YaugakDisplayFontFamily,
+                            fontSize = 20.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = HkPalette.DarkInk,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = selection.stopNameTc,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = HkPalette.MutedInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            HeroMetaTag(text = "${selection.directionLabelTc} · 班次 ${selection.serviceType}")
-                            if (state.isDemoMode) {
-                                HeroMetaTag(
-                                    text = "示範 · 非實時",
-                                    containerColor = HkPalette.DemoInk,
-                                    contentColor = HkPalette.DemoGold,
-                                )
-                            }
+
+                        // Separate Stop row with station marker
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Place,
+                                contentDescription = null,
+                                tint = HkPalette.Vermilion,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = selection.stopNameTc,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = HkPalette.DarkInk.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
 
+                Spacer(Modifier.width(8.dp))
                 DoubleDeckerBusArt()
             }
 
-            // Lower vermilion ETA band
-            val bandColor = when (evaluated?.status) {
-                EtaStatus.EXPIRED -> HkPalette.ExpiredSlate
-                else -> HkPalette.Vermilion
-            }
+            HorizontalDivider(thickness = 1.dp, color = HkPalette.DarkInk.copy(alpha = 0.2f))
+
+            // Bus-board ETA band
+            val isExpired = evaluated?.status == EtaStatus.EXPIRED
+            val bandColor = if (isExpired) HkPalette.ExpiredSlate else HkPalette.PaleSalmonBand
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -384,24 +442,25 @@ private fun HeroKmbBusCard(
                         Column {
                             Text(
                                 text = "-- 分鐘",
-                                fontSize = 30.sp,
+                                fontFamily = YaugakDisplayFontFamily,
+                                fontSize = 32.sp,
                                 fontWeight = FontWeight.Black,
-                                color = Color.White,
+                                color = HkPalette.DarkInk,
                             )
                             Text(
                                 text = "點按開始設定實時到站",
                                 fontSize = 12.sp,
-                                color = Color.White.copy(alpha = 0.88f),
+                                color = HkPalette.MutedInk,
                             )
                         }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = Color.White,
+                            color = HkPalette.DarkInk,
                             modifier = Modifier.clickable(onClick = onPickStop),
                         ) {
                             Text(
                                 text = "揀選車站",
-                                color = HkPalette.VermilionDeep,
+                                color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -415,6 +474,89 @@ private fun HeroKmbBusCard(
                     )
                 }
             }
+
+            // Station task controls bar (no placeholder bell before stage B)
+            if (selection != null) {
+                HorizontalDivider(thickness = 1.dp, color = HkPalette.DarkInk.copy(alpha = 0.2f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(HkPalette.PaleSalmonChip)
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = HkPalette.DarkInk,
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .clickable(onClick = onOpenStopOnMap),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Place,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "地圖睇站",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = HkPalette.CardCream,
+                        border = BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .clickable(onClick = onPickStop),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "換站",
+                                color = HkPalette.DarkInk,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = HkPalette.CardCream,
+                        border = BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .clickable(enabled = !state.isRefreshing, onClick = onRefresh),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (state.isRefreshing) "更新中" else "更新",
+                                color = HkPalette.TrafficBlueDeep,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -424,6 +566,10 @@ private fun HeroEtaBandContent(
     evaluated: EvaluatedEta?,
     isRefreshing: Boolean,
 ) {
+    val isExpired = evaluated?.status == EtaStatus.EXPIRED
+    val primaryColor = if (isExpired) Color.White else HkPalette.DarkInk
+    val secondaryColor = if (isExpired) Color.White.copy(alpha = 0.90f) else HkPalette.MutedInk
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -439,32 +585,35 @@ private fun HeroEtaBandContent(
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
                             strokeWidth = 2.5.dp,
-                            color = Color.White,
+                            color = HkPalette.DarkInk,
                         )
                         Text(
                             text = "讀取實時班次…",
+                            fontFamily = YaugakDisplayFontFamily,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
+                            color = primaryColor,
                         )
                     }
                 }
                 evaluated == null -> {
                     Text(
                         text = "未知狀態",
+                        fontFamily = YaugakDisplayFontFamily,
                         fontSize = 26.sp,
                         fontWeight = FontWeight.Black,
-                        color = Color.White,
+                        color = primaryColor,
                     )
                     Text(
                         text = "尚未取得實時到站資料，點按重試",
                         fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.88f),
+                        color = secondaryColor,
                     )
                 }
                 evaluated.status == EtaStatus.EXPIRED -> {
                     Text(
                         text = "已過期",
+                        fontFamily = YaugakDisplayFontFamily,
                         fontSize = 30.sp,
                         fontWeight = FontWeight.Black,
                         color = Color.White,
@@ -478,16 +627,17 @@ private fun HeroEtaBandContent(
                 evaluated.status == EtaStatus.TIMETABLE_ONLY -> {
                     Text(
                         text = "按時間表",
+                        fontFamily = YaugakDisplayFontFamily,
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Black,
-                        color = Color.White,
+                        color = primaryColor,
                     )
                     val rmk = evaluated.scheduledRemarks.firstOrNull()?.remarkTc
                         ?.takeIf { it.isNotBlank() } ?: "九巴暫無實時定位班次"
                     Text(
-                        text = rmk,
+                        text = "$rmk · 更新 ${HkTimeFormat.formatClockHms(evaluated.fetchedAtEpochMillis)}",
                         fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.90f),
+                        color = secondaryColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -495,14 +645,15 @@ private fun HeroEtaBandContent(
                 evaluated.status == EtaStatus.EMPTY -> {
                     Text(
                         text = "暫無班次",
+                        fontFamily = YaugakDisplayFontFamily,
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Black,
-                        color = Color.White,
+                        color = primaryColor,
                     )
                     Text(
-                        text = "此方向現時未有即將開出班次",
+                        text = "此方向現時未有即將開出班次 · 更新 ${HkTimeFormat.formatClockHms(evaluated.fetchedAtEpochMillis)}",
                         fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.90f),
+                        color = secondaryColor,
                     )
                 }
                 else -> {
@@ -512,31 +663,42 @@ private fun HeroEtaBandContent(
                             if (primary.isArriving) {
                                 Text(
                                     text = "即將到達",
-                                    fontSize = 32.sp,
+                                    fontFamily = YaugakDisplayFontFamily,
+                                    fontSize = 34.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = Color.White,
+                                    color = HkPalette.Vermilion,
                                 )
                             } else {
                                 Text(
                                     text = primary.minutes.toString(),
-                                    fontSize = 42.sp,
+                                    fontFamily = YaugakDisplayFontFamily,
+                                    fontSize = 46.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = Color.White,
-                                    lineHeight = 42.sp,
+                                    color = HkPalette.Vermilion,
+                                    lineHeight = 46.sp,
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = "分鐘",
+                                    fontFamily = YaugakDisplayFontFamily,
                                     fontSize = 19.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(bottom = 4.dp),
+                                    color = HkPalette.DarkInk,
+                                    modifier = Modifier.padding(bottom = 5.dp),
+                                )
+                            }
+                            if (primary.isScheduledRemark) {
+                                Spacer(Modifier.width(8.dp))
+                                HeroMetaTag(
+                                    text = "原定班次",
+                                    containerColor = HkPalette.PaleSalmonChip,
+                                    contentColor = HkPalette.DarkInk,
                                 )
                             }
                         }
                     }
                     val statusCaption = when (evaluated.status) {
-                        EtaStatus.LIVE -> "實時 · 更新 ${HkTimeFormat.formatClockHms(evaluated.fetchedAtEpochMillis)}"
+                        EtaStatus.LIVE -> "實時 · 最後更新 ${HkTimeFormat.formatClockHms(evaluated.fetchedAtEpochMillis)}"
                         EtaStatus.STALE -> "資料可能過時 · 更新 ${HkTimeFormat.formatClockHms(evaluated.fetchedAtEpochMillis)}"
                         EtaStatus.DEMO -> "示範數據 · 非實時"
                         else -> ""
@@ -545,7 +707,8 @@ private fun HeroEtaBandContent(
                         Text(
                             text = statusCaption,
                             fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.92f),
+                            fontWeight = FontWeight.Medium,
+                            color = if (evaluated.status == EtaStatus.STALE) HkPalette.StaleAmber else secondaryColor,
                         )
                     }
                 }
@@ -558,22 +721,23 @@ private fun HeroEtaBandContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "下幾班",
+                    text = "下兩班",
                     fontSize = 11.sp,
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontWeight = FontWeight.SemiBold,
+                    color = secondaryColor,
+                    fontWeight = FontWeight.Bold,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     evaluated.secondaryArrivals.forEach { next ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White.copy(alpha = 0.22f))
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = HkPalette.PaleSalmonChip,
+                            border = BorderStroke(1.dp, HkPalette.DarkInk.copy(alpha = 0.35f)),
                         ) {
                             Text(
                                 text = if (next.isArriving) "即將" else "${next.minutes} 分",
-                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                fontFamily = YaugakDisplayFontFamily,
+                                color = HkPalette.DarkInk,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 13.sp,
                             )
@@ -888,9 +1052,9 @@ private fun WidgetStatusCard(state: TodayUiState) {
             )
             val summary = when {
                 persistedSelection == null ->
-                    "長按主畫面 → 小工具 → 揀「HK CarDash 九巴到站」。先喺上方揀選車站，小工具便會自動同步。"
+                    "長按主畫面 → 小工具 → 揀「香港有格 九巴到站」。先喺上方揀選車站或於「巴士地圖」按「加到今日」，小工具便會自動同步。"
                 liveSnapshot == null ->
-                    "已儲存車站：${persistedSelection.route} · ${persistedSelection.stopNameTc}（待取得首次實時快取）"
+                    "今日主站：${persistedSelection.route} · ${persistedSelection.stopNameTc}（待取得首次實時快取）"
                 else ->
                     "已同步：${liveSnapshot.selection.route} 往${liveSnapshot.selection.destTc}（${liveSnapshot.selection.stopNameTc}），最後實時快取 ${HkTimeFormat.formatClockHms(liveSnapshot.fetchedAtEpochMillis)}。點按小工具可直接開啟此頁更新。"
             }
@@ -907,7 +1071,7 @@ private fun WidgetStatusCard(state: TodayUiState) {
 @Composable
 private fun ScopeFooterNote() {
     Text(
-        text = "數據來源：九巴／龍運公開數據（DATA.GOV.HK）。本階段先提供九巴實時到站及主畫面小工具；地圖、BLE 車載屏及更多交通卡片將於後續階段加入。",
+        text = "數據來源：九巴／龍運公開數據（DATA.GOV.HK）及地政總署 WGS84 地圖。今日主卡與主畫面小工具共用單一預設九巴車站；可於「巴士地圖」瀏覽附近車站、沿線順序及隨時切換今日主站。",
         fontSize = 11.sp,
         color = HkPalette.MutedInk,
         lineHeight = 16.sp,

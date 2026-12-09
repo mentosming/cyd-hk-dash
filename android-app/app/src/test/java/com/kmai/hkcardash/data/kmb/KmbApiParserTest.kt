@@ -131,10 +131,91 @@ class KmbApiParserTest {
 
     @Test
     fun parseStopInfoFallsBackToStopIdWhenNameMissing() {
-        val raw = """{"data":{"stop":"B3E60EE895DBBF06","name_tc":"","name_en":"MONG KOK"}}"""
+        val raw = """{"data":{"stop":"B3E60EE895DBBF06","name_tc":"","name_en":"MONG KOK","lat":"22.319300","long":"114.169400"}}"""
         val info = KmbApiParser.parseStopInfo(raw, fallbackStopId = "FALLBACK")
         assertEquals("B3E60EE895DBBF06", info.stopId)
         assertEquals("B3E60EE895DBBF06", info.nameTc)
         assertTrue(info.nameEn == "MONG KOK")
+        assertEquals(22.3193, info.lat!!, 1e-6)
+        assertEquals(114.1694, info.lng!!, 1e-6)
+    }
+
+    @Test
+    fun parseAllStopsPreservesDistinctStopIdsForSameChineseNameAcrossDirections() {
+        val raw = """
+            {
+              "type": "StopList",
+              "version": "1.0",
+              "data": [
+                {"stop":"B3E60EE895DBBF06","name_tc":"旺角鐵路站","name_en":"MONG KOK STATION","lat":"22.319312","long":"114.169421"},
+                {"stop":"91E2A7740B0C1122","name_tc":"旺角鐵路站","name_en":"MONG KOK STATION","lat":"22.319510","long":"114.169180"},
+                {"stop":"INVALID_COORD","name_tc":"測試站","name_en":"TEST","lat":"not-a-num","long":"114.1"}
+              ]
+            }
+        """.trimIndent()
+
+        val stops = KmbApiParser.parseAllStops(raw)
+        assertEquals(3, stops.size)
+        // Both same-name stops preserved by exact stopId with their own WGS84 coordinates.
+        assertEquals("B3E60EE895DBBF06", stops[0].stopId)
+        assertEquals("91E2A7740B0C1122", stops[1].stopId)
+        assertEquals(stops[0].nameTc, stops[1].nameTc)
+        assertEquals(22.319312, stops[0].lat!!, 1e-6)
+        assertEquals(22.319510, stops[1].lat!!, 1e-6)
+        // Malformed coordinate falls back to null without dropping the stop.
+        assertNull(stops[2].lat)
+        assertNull(stops[2].lng)
+    }
+
+    @Test
+    fun parseStopEtaGroupsByRouteBoundAndExactNumericServiceTypeAndKeepsScheduledRemark() {
+        val raw = """
+            {
+              "type": "StopETA",
+              "version": "1.0",
+              "generated_timestamp": "2026-07-17T13:00:00+08:00",
+              "data": [
+                {"co":"KMB","route":"1A","dir":"O","service_type":1,"seq":10,"dest_tc":"尖沙咀碼頭","eta_seq":2,"eta":"2026-07-17T13:12:00+08:00","rmk_tc":""},
+                {"co":"KMB","route":"1A","dir":"O","service_type":1,"seq":10,"dest_tc":"尖沙咀碼頭","eta_seq":1,"eta":"2026-07-17T13:04:00+08:00","rmk_tc":"原定班次"},
+                {"co":"KMB","route":"1A","dir":"O","service_type":2,"seq":10,"dest_tc":"尖沙咀碼頭(特別班)","eta_seq":1,"eta":null,"rmk_tc":"原定班次"},
+                {"co":"KMB","route":"1A","dir":"I","service_type":1,"seq":8,"dest_tc":"中秀茂坪","eta_seq":1,"eta":"bad-ts","rmk_tc":""},
+                {"co":"KMB","route":"1A","dir":"I","service_type":1,"seq":8,"dest_tc":"中秀茂坪","eta_seq":2,"eta":"2026-07-17T13:06:00+08:00","rmk_tc":""},
+                {"co":"KMB","route":"6","dir":"O","service_type":"1","seq":5,"dest_tc":"尖沙咀碼頭","eta_seq":1,"eta":"2026-07-17T13:03:00+08:00","rmk_tc":""}
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = KmbApiParser.parseStopEtaResponse(raw, stopId = "B3E60EE895DBBF06")
+        assertEquals(
+            OffsetDateTime.parse("2026-07-17T13:00:00+08:00").toInstant().toEpochMilli(),
+            parsed.generatedAtEpochMillis,
+        )
+        assertEquals(
+            listOf("1A|O|1", "1A|O|2", "1A|I|1", "6|O|1"),
+            parsed.routes.map { it.key },
+        )
+
+        // 1A|O|1 has ETA + 原定班次 remark preserved on eta_seq=1
+        val r1aO1 = parsed.routes[0]
+        assertEquals("1", r1aO1.serviceType)
+        assertEquals(2, r1aO1.arrivals.size)
+        assertEquals(
+            OffsetDateTime.parse("2026-07-17T13:04:00+08:00").toInstant().toEpochMilli(),
+            r1aO1.arrivals[0].arrivalEpochMillis,
+        )
+        assertEquals("原定班次", r1aO1.arrivals[0].remarkTc)
+
+        // 1A|O|2 preserves exact numeric serviceType="2" and null-ETA 原定班次 remark
+        val r1aO2 = parsed.routes[1]
+        assertEquals("2", r1aO2.serviceType)
+        assertEquals(1, r1aO2.arrivals.size)
+        assertNull(r1aO2.arrivals[0].arrivalEpochMillis)
+        assertEquals("原定班次", r1aO2.arrivals[0].remarkTc)
+
+        // 1A|I|1 skipped malformed timestamp row and kept valid eta_seq=2
+        val r1aI1 = parsed.routes[2]
+        assertEquals(1, r1aI1.arrivals.size)
+        assertEquals(2, r1aI1.arrivals[0].etaSeq)
+        assertNotNull(r1aI1.arrivals[0].arrivalEpochMillis)
     }
 }

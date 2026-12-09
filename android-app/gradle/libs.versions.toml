@@ -9,6 +9,7 @@ coroutines = "1.10.2"
 serializationJson = "1.9.0"
 datastore = "1.1.7"
 glance = "1.1.1"
+maplibre = "13.8.0"
 junit = "4.13.2"
 
 [libraries]
@@ -34,6 +35,8 @@ androidx-glance-material3 = { group = "androidx.glance", name = "glance-material
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serializationJson" }
+
+maplibre-android = { group = "org.maplibre.gl", name = "android-sdk", version.ref = "maplibre" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 

@@ -2,6 +2,7 @@ package com.kmai.hkcardash.domain
 
 import com.kmai.hkcardash.data.kmb.KmbEtaSnapshot
 import com.kmai.hkcardash.data.kmb.KmbSelection
+import com.kmai.hkcardash.data.kmb.KmbStopRouteEta
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -28,13 +29,23 @@ data class ComputedArrival(
     val isArriving: Boolean,
     val remarkTc: String,
     val remarkEn: String,
-)
+) {
+    /**
+     * True when KMB marks this departure as a scheduled timetable trip (`原定班次`),
+     * independent of whether an ETA timestamp is present.
+     */
+    val isScheduledRemark: Boolean
+        get() = remarkTc.contains("原定班次") || remarkEn.contains("Scheduled", ignoreCase = true)
+}
 
 data class ScheduledRemark(
     val etaSeq: Int,
     val remarkTc: String,
     val remarkEn: String,
-)
+) {
+    val isScheduledRemark: Boolean
+        get() = remarkTc.contains("原定班次") || remarkEn.contains("Scheduled", ignoreCase = true)
+}
 
 data class EvaluatedEta(
     val selection: KmbSelection,
@@ -169,6 +180,24 @@ object EtaEvaluator {
             ageMillis = ageMillis,
             isDemo = false,
         )
+    }
+
+    fun evaluateStopRoute(
+        stopRoute: KmbStopRouteEta,
+        stopNameTc: String,
+        stopNameEn: String = "",
+        fetchedAtEpochMillis: Long,
+        generatedAtEpochMillis: Long? = null,
+        nowEpochMillis: Long,
+    ): EvaluatedEta {
+        val snapshot = KmbEtaSnapshot(
+            selection = stopRoute.toSelection(stopNameTc = stopNameTc, stopNameEn = stopNameEn),
+            fetchedAtEpochMillis = fetchedAtEpochMillis,
+            generatedAtEpochMillis = generatedAtEpochMillis,
+            arrivals = stopRoute.arrivals,
+            isDemo = false,
+        )
+        return evaluate(snapshot, nowEpochMillis)
     }
 
     /**

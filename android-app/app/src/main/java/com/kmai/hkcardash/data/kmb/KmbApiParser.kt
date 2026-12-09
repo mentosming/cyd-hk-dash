@@ -18,12 +18,18 @@ data class KmbParsedEta(
     val destEn: String?,
 )
 
+data class KmbParsedStopEta(
+    val generatedAtEpochMillis: Long?,
+    val routes: List<KmbStopRouteEta>,
+)
+
 /**
  * Strict, resilient parser for official DATA.GOV.HK KMB/LWB Open Data API responses:
  * - `/v1/transport/kmb/route/`
  * - `/v1/transport/kmb/route-stop/{route}/{direction}/{service_type}`
- * - `/v1/transport/kmb/stop/{stop_id}`
+ * - `/v1/transport/kmb/stop` and `/v1/transport/kmb/stop/{stop_id}`
  * - `/v1/transport/kmb/eta/{stop_id}/{route}/{service_type}`
+ * - `/v1/transport/kmb/stop-eta/{stop_id}`
  */
 object KmbApiParser {
     private val json = Json {
@@ -85,10 +91,152 @@ object KmbApiParser {
         val root = parseRootObject(rawJson)
         val data = root["data"] as? JsonObject
             ?: throw KmbParseException("Missing 'data' object in KMB stop response")
-        val stopId = data.stringOrNull("stop")?.trim().takeUnless { it.isNullOrEmpty() } ?: fallbackStopId
+        return parseStopObject(data, fallbackStopId = fallbackStopId)
+            ?: KmbStopInfo(stopId = fallbackStopId, nameTc = fallbackStopId, nameEn = "")
+    }
+
+    /**
+     * Parses KMB `GET /stop` full static stop directory with WGS84 string `lat`/`long`
+     * coordinates. Keys strictly by exact `stop` ID so stops sharing a Chinese name
+     * across opposite directions remain distinct.
+     */
+    fun parseAllStops(rawJson: String): List<KmbStopInfo> {
+        val root = parseRootObject(rawJson)
+        val data = root["data"] as? JsonArray
+            ?: throw KmbParseException("Missing 'data' array in KMB stop list response")
+
+        val unique = LinkedHashMap<String, KmbStopInfo>(data.size)
+        for (element in data) {
+            val row = element as? JsonObject ?: continue
+            val info = parseStopObject(row, fallbackStopId = null) ?: continue
+            unique.putIfAbsent(info.stopId, info)
+        }
+        return unique.values.toList()
+    }
+
+    private fun parseStopObject(data: JsonObject, fallbackStopId: String?): KmbStopInfo? {
+        val stopId = data.stringOrNull("stop")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: fallbackStopId
+            ?: return null
         val nameTc = data.stringOrNull("name_tc")?.trim().takeUnless { it.isNullOrEmpty() } ?: stopId
         val nameEn = data.stringOrNull("name_en")?.trim().orEmpty()
-        return KmbStopInfo(stopId = stopId, nameTc = nameTc, nameEn = nameEn)
+        val lat = data.coordinateOrNull("lat", min = -90.0, max = 90.0)
+        val lng = data.coordinateOrNull("long", min = -180.0, max = 180.0)
+        return KmbStopInfo(
+            stopId = stopId,
+            nameTc = nameTc,
+            nameEn = nameEn,
+            lat = if (lat != null && lng != null) lat else null,
+            lng = if (lat != null && lng != null) lng else null,
+        )
+    }
+
+    /**
+     * Parses KMB `/stop-eta/{stop_id}` into per-(route, bound, exact numeric service_type)
+     * groups. Retains absolute arrival timestamps, skips corrupt non-blank timestamps,
+     * and preserves operator remarks (such as `原定班次`) whether or not an ETA exists.
+     */
+    fun parseStopEtaResponse(
+        rawJson: String,
+        stopId: String,
+    ): KmbParsedStopEta {
+        val root = parseRootObject(rawJson)
+        val data = root["data"] as? JsonArray
+            ?: throw KmbParseException("Missing 'data' array in KMB stop-eta response")
+
+        val generatedAt = root.stringOrNull("generated_timestamp")?.let(::parseIsoEpochMillis)
+        val normalizedStopId = stopId.trim()
+
+        class GroupBuilder(
+            val route: String,
+            val bound: String,
+            val serviceType: String,
+            var seq: Int? = null,
+            var destTc: String = "",
+            var destEn: String = "",
+            val arrivals: MutableList<KmbArrival> = ArrayList(),
+        )
+
+        val groups = LinkedHashMap<String, GroupBuilder>()
+
+        data.forEachIndexed { index, element ->
+            val row = element as? JsonObject ?: return@forEachIndexed
+            val route = row.stringOrNull("route")?.trim()?.uppercase().orEmpty()
+            if (route.isEmpty()) return@forEachIndexed
+
+            val rawDir = row.stringOrNull("dir")?.trim()?.uppercase()
+            val bound = when (rawDir) {
+                "I", "INBOUND" -> "I"
+                "O", "OUTBOUND" -> "O"
+                else -> return@forEachIndexed
+            }
+
+            val serviceType = row.scalarAsString("service_type")?.trim()
+                .takeUnless { it.isNullOrEmpty() } ?: "1"
+
+            val etaSeq = row.intOrNull("eta_seq") ?: (index + 1)
+            val etaRaw = row.stringOrNull("eta")?.trim()
+            val arrivalMillis = if (etaRaw.isNullOrEmpty()) null else parseIsoEpochMillis(etaRaw)
+            if (!etaRaw.isNullOrEmpty() && arrivalMillis == null) return@forEachIndexed
+
+            val dataTs = row.stringOrNull("data_timestamp")?.let(::parseIsoEpochMillis)
+            val rowDestTc = row.stringOrNull("dest_tc")?.trim().orEmpty()
+            val rowDestEn = row.stringOrNull("dest_en")?.trim().orEmpty()
+            val rowSeq = row.intOrNull("seq")
+
+            val key = "$route|$bound|$serviceType"
+            val builder = groups.getOrPut(key) {
+                GroupBuilder(
+                    route = route,
+                    bound = bound,
+                    serviceType = serviceType,
+                )
+            }
+            if (builder.seq == null && rowSeq != null) builder.seq = rowSeq
+            if (builder.destTc.isEmpty() && rowDestTc.isNotEmpty()) builder.destTc = rowDestTc
+            if (builder.destEn.isEmpty() && rowDestEn.isNotEmpty()) builder.destEn = rowDestEn
+
+            builder.arrivals.add(
+                KmbArrival(
+                    etaSeq = etaSeq,
+                    arrivalEpochMillis = arrivalMillis,
+                    destTc = rowDestTc,
+                    destEn = rowDestEn,
+                    remarkTc = row.stringOrNull("rmk_tc")?.trim().orEmpty(),
+                    remarkEn = row.stringOrNull("rmk_en")?.trim().orEmpty(),
+                    dataTimestampEpochMillis = dataTs,
+                )
+            )
+        }
+
+        val sortedRoutes = groups.values
+            .map { g ->
+                KmbStopRouteEta(
+                    stopId = normalizedStopId,
+                    route = g.route,
+                    bound = g.bound,
+                    serviceType = g.serviceType,
+                    seq = g.seq,
+                    destTc = g.destTc,
+                    destEn = g.destEn,
+                    arrivals = g.arrivals.sortedBy { it.etaSeq },
+                )
+            }
+            .sortedWith { a, b ->
+                RouteOptionComparator.compareKey(
+                    routeA = a.route,
+                    boundA = a.normalizedBound,
+                    serviceTypeA = a.serviceType,
+                    routeB = b.route,
+                    boundB = b.normalizedBound,
+                    serviceTypeB = b.serviceType,
+                )
+            }
+
+        return KmbParsedStopEta(
+            generatedAtEpochMillis = generatedAt,
+            routes = sortedRoutes,
+        )
     }
 
     /**
@@ -211,6 +359,11 @@ object KmbApiParser {
 
     private fun JsonObject.intOrNull(key: String): Int? = scalarAsString(key)?.trim()?.toIntOrNull()
 
+    private fun JsonObject.coordinateOrNull(key: String, min: Double, max: Double): Double? {
+        val value = scalarAsString(key)?.trim()?.toDoubleOrNull() ?: return null
+        return if (value.isFinite() && value in min..max) value else null
+    }
+
     /**
      * Natural route ordering: numeric routes ascending (`1`, `1A`, `2`, `6`, `11`, `270A`),
      * followed by prefix-letter routes (`A31`, `E33`, `N121`), then outbound before inbound,
@@ -219,15 +372,32 @@ object KmbApiParser {
     private object RouteOptionComparator : Comparator<KmbRouteOption> {
         private val regex = Regex("^([A-Za-z]*)(\\d+)([A-Za-z]*)$")
 
-        override fun compare(a: KmbRouteOption, b: KmbRouteOption): Int {
-            val routeCmp = compareRouteCode(a.route, b.route)
+        override fun compare(a: KmbRouteOption, b: KmbRouteOption): Int =
+            compareKey(
+                routeA = a.route,
+                boundA = a.normalizedBound,
+                serviceTypeA = a.serviceType,
+                routeB = b.route,
+                boundB = b.normalizedBound,
+                serviceTypeB = b.serviceType,
+            )
+
+        fun compareKey(
+            routeA: String,
+            boundA: String,
+            serviceTypeA: String,
+            routeB: String,
+            boundB: String,
+            serviceTypeB: String,
+        ): Int {
+            val routeCmp = compareRouteCode(routeA, routeB)
             if (routeCmp != 0) return routeCmp
-            val boundCmp = boundRank(a.normalizedBound).compareTo(boundRank(b.normalizedBound))
+            val boundCmp = boundRank(boundA).compareTo(boundRank(boundB))
             if (boundCmp != 0) return boundCmp
-            val stA = a.serviceType.toIntOrNull() ?: Int.MAX_VALUE
-            val stB = b.serviceType.toIntOrNull() ?: Int.MAX_VALUE
+            val stA = serviceTypeA.toIntOrNull() ?: Int.MAX_VALUE
+            val stB = serviceTypeB.toIntOrNull() ?: Int.MAX_VALUE
             val stCmp = stA.compareTo(stB)
-            return if (stCmp != 0) stCmp else a.serviceType.compareTo(b.serviceType)
+            return if (stCmp != 0) stCmp else serviceTypeA.compareTo(serviceTypeB)
         }
 
         private fun boundRank(bound: String): Int = if (bound == "O") 0 else 1

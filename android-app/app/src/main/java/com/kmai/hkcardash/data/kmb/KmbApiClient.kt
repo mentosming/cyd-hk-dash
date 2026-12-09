@@ -5,7 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -59,7 +61,12 @@ class KmbApiClient(
 ) {
     @Volatile
     private var cachedRoutes: List<KmbRouteOption>? = null
+    @Volatile
+    private var cachedAllStops: List<KmbStopInfo>? = null
+    private val allStopsMutex = Mutex()
     private val stopCache = ConcurrentHashMap<String, KmbStopInfo>()
+
+    fun cachedStop(stopId: String): KmbStopInfo? = stopCache[stopId]
 
     suspend fun fetchRoutes(forceRefresh: Boolean = false): List<KmbRouteOption> {
         if (!forceRefresh) {
@@ -71,6 +78,30 @@ class KmbApiClient(
             cachedRoutes = routes
         }
         return routes
+    }
+
+    /**
+     * Fetches and caches the full static KMB stop directory (`GET /stop`) with WGS84
+     * coordinates so map markers and route-stop lookups do not make duplicate per-pin calls.
+     */
+    suspend fun fetchAllStops(forceRefresh: Boolean = false): List<KmbStopInfo> {
+        if (!forceRefresh) {
+            cachedAllStops?.let { return it }
+        }
+        return allStopsMutex.withLock {
+            if (!forceRefresh) {
+                cachedAllStops?.let { return@withLock it }
+            }
+            val body = transport.get("$baseUrl/stop")
+            val stops = KmbApiParser.parseAllStops(body)
+            if (stops.isNotEmpty()) {
+                for (stop in stops) {
+                    stopCache[stop.stopId] = stop
+                }
+                cachedAllStops = stops
+            }
+            stops
+        }
     }
 
     suspend fun fetchStopsForRoute(
@@ -110,9 +141,28 @@ class KmbApiClient(
                     seq = ref.seq,
                     nameTc = info.nameTc,
                     nameEn = info.nameEn,
+                    lat = info.lat,
+                    lng = info.lng,
                 )
             }
         }.awaitAll().sortedBy { it.seq }
+    }
+
+    suspend fun fetchStopEta(stopId: String): KmbStopEtaSnapshot {
+        val trimmedStopId = stopId.trim()
+        val encodedStop = encodeSegment(trimmedStopId)
+        val body = transport.get("$baseUrl/stop-eta/$encodedStop")
+        val fetchedAt = clock.millis()
+        val parsed = KmbApiParser.parseStopEtaResponse(
+            rawJson = body,
+            stopId = trimmedStopId,
+        )
+        return KmbStopEtaSnapshot(
+            stopId = trimmedStopId,
+            fetchedAtEpochMillis = fetchedAt,
+            generatedAtEpochMillis = parsed.generatedAtEpochMillis,
+            routes = parsed.routes,
+        )
     }
 
     suspend fun fetchLiveEta(selection: KmbSelection): KmbEtaSnapshot {

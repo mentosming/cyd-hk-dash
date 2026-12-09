@@ -154,7 +154,7 @@ private fun KmbWidgetContent(
             Column(modifier = GlanceModifier.defaultWeight()) {
                 if (selection == null) {
                     Text(
-                        text = "HK CarDash",
+                        text = "香港有格",
                         style = TextStyle(
                             color = vermilion,
                             fontSize = 18.sp,
@@ -248,7 +248,7 @@ private fun KmbWidgetContent(
                     maxLines = 1,
                 )
                 Text(
-                    text = "開啟 HK CarDash 同步 DATA.GOV.HK 班次",
+                    text = "開啟 香港有格 同步 DATA.GOV.HK 班次",
                     style = TextStyle(
                         color = white,
                         fontSize = 10.sp,

@@ -1,0 +1,3 @@
+https://raw.githubusercontent.com/google/fonts/main/ofl/chirongoroundtc/ChironGoRoundTC%5Bwght%5D.ttf
+source sha256 47cd5ff5153799d4c0d05bcc64da849e13b8eb842e46728a66bf2d52c480231f
+Static subsets for app UI and KMB station names.

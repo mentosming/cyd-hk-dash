@@ -1,32 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Minimal original HK double-decker front emblem in vermilion + dark ink -->
-    <path
-        android:fillColor="#C82E26"
-        android:pathData="M31,26 h46 a8,8 0 0 1 8,8 v44 a6,6 0 0 1 -6,6 h-50 a6,6 0 0 1 -6,-6 v-44 a8,8 0 0 1 8,-8 z"
-        android:strokeColor="#182026"
-        android:strokeWidth="2.6" />
-    <path
-        android:fillColor="#7FA4BE"
-        android:pathData="M33,33 h42 v15 h-42 z"
-        android:strokeColor="#182026"
-        android:strokeWidth="2" />
-    <path
-        android:fillColor="#182026"
-        android:pathData="M42,51 h24 v6 h-24 z" />
-    <path
-        android:fillColor="#7FA4BE"
-        android:pathData="M33,60 h42 v13 h-42 z"
-        android:strokeColor="#182026"
-        android:strokeWidth="2" />
-    <path
-        android:fillColor="#FFD873"
-        android:pathData="M37,77 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
-    <path
-        android:fillColor="#FFD873"
-        android:pathData="M71,77 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
-</vector>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/yaugak_launcher"
+    android:inset="16dp" />
