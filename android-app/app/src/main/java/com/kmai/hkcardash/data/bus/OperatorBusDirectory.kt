@@ -211,18 +211,7 @@ class OperatorBusDirectory(private val context: Context) {
 
     private fun kmbArrivals(stop: OperatorBusStop): List<OperatorBusArrival> {
         val rows = dataArray(http("$KMB_STOP_ETA/${enc(stop.providerId)}"))
-        val byKey = stop.visits.groupBy { "${it.route}|${it.direction}|${it.serviceType}|${it.sequence}" }
-        val acc = HashMap<String, Bucket>()
-        for (row in rows) {
-            val route = row["route"].textOrNull() ?: continue
-            if (BusOperator.isLongWinRoute(route) != (stop.op == BusOperator.LWB)) continue
-            val key = "$route|${row["dir"].textOrNull()}|${row["service_type"].textOrNull()}|${row["seq"].intOrNull()}"
-            val visits = byKey[key] ?: continue
-            val eta = parseEtaMillis(row["eta"].textOrNull())
-            val remark = row["rmk_tc"].textOrNull()
-            for (visit in visits) acc.bucket(visit.id).add(eta, remark)
-        }
-        return cards(stop, acc)
+        return kmbArrivalCards(stop, rows, System.currentTimeMillis())
     }
 
     private fun batchArrivals(stop: OperatorBusStop, company: String): List<OperatorBusArrival> {
@@ -232,28 +221,27 @@ class OperatorBusDirectory(private val context: Context) {
 
     private fun gmbArrivals(stop: OperatorBusStop): List<OperatorBusArrival> {
         val rows = dataArray(http("$GMB_STOP_ETA/${enc(stop.providerId)}"))
-        val byKey = HashMap<String, MutableList<OperatorBusVisit>>()
-        for (visit in stop.visits) {
-            val routeNum = visit.routeId?.substringAfter(':') ?: continue
-            val routeSeq = gmbRouteSeq(visit.direction) ?: continue
-            val key = "$routeNum|$routeSeq|${visit.sequence}"
-            byKey.getOrPut(key) { mutableListOf() }.add(visit)
-        }
+        val visitKeys = stop.visits.mapNotNull(::gmbVisitKey).toSet()
+        val now = System.currentTimeMillis()
         val acc = HashMap<String, Bucket>()
         for (row in rows) {
             if (row["enabled"] is JsonPrimitive && row["enabled"]?.jsonPrimitive?.content == "false") continue
             val key = "${row["route_id"].textOrNull()}|${row["route_seq"].intOrNull()}|${row["stop_seq"].intOrNull()}"
-            val visits = byKey[key] ?: continue
+            if (key !in visitKeys) continue
             val etas = row["eta"] as? JsonArray ?: JsonArray(emptyList())
-            for (visit in visits) {
-                val bucket = acc.bucket(visit.id)
-                for (item in etas) {
-                    val eta = item as? JsonObject ?: continue
-                    bucket.add(parseEtaMillis(eta["timestamp"].textOrNull()), eta["remarks_tc"].textOrNull())
-                }
+            val bucket = acc.getOrPut(key) { Bucket() }
+            for (item in etas) {
+                val eta = item as? JsonObject ?: continue
+                bucket.add(parseEtaMillis(eta["timestamp"].textOrNull(), now), eta["remarks_tc"].textOrNull())
             }
         }
-        return cards(stop, acc)
+        return cards(stop, acc, ::gmbVisitKey)
+    }
+
+    private fun gmbVisitKey(visit: OperatorBusVisit): String? {
+        val routeNum = visit.routeId?.substringAfter(':') ?: return null
+        val routeSeq = gmbRouteSeq(visit.direction) ?: return null
+        return "$routeNum|$routeSeq|${visit.sequence}"
     }
 
     private suspend fun mtrArrivals(stop: OperatorBusStop): List<OperatorBusArrival> {
@@ -274,18 +262,6 @@ class OperatorBusDirectory(private val context: Context) {
         }
         return mtrArrivalCards(stop, payloads, fetchedAt)
     }
-
-    private fun cards(stop: OperatorBusStop, acc: Map<String, Bucket>): List<OperatorBusArrival> =
-        stop.visits.map { visit ->
-            val bucket = acc[visit.id]
-            OperatorBusArrival(
-                id = visit.id,
-                route = visit.route,
-                destination = visit.destination,
-                eta = bucket?.eta?.distinct()?.sorted().orEmpty(),
-                remark = bucket?.remark,
-            )
-        }
 
     private fun dataArray(raw: String): List<JsonObject> {
         val root = json.parseToJsonElement(raw) as? JsonObject
@@ -377,8 +353,6 @@ class OperatorBusDirectory(private val context: Context) {
         }
     }
 
-    private fun HashMap<String, Bucket>.bucket(id: String): Bucket = getOrPut(id) { Bucket() }
-
     companion object {
         private const val CATALOG_URL = "https://data.hkbus.app/routeFareList.min.json"
         private const val KMB_STOP_ETA = "https://data.etabus.gov.hk/v1/transport/kmb/stop-eta"
@@ -392,6 +366,48 @@ class OperatorBusDirectory(private val context: Context) {
 
         internal fun catalogCacheFresh(now: Long, stamp: Long?): Boolean =
             stamp != null && stamp <= now && now - stamp < CACHE_TTL_MS
+
+        private fun kmbVisitKey(visit: OperatorBusVisit): String =
+            "${visit.route}|${visit.direction}|${visit.serviceType}|${visit.sequence}"
+
+        internal fun kmbArrivalCards(
+            stop: OperatorBusStop,
+            rows: List<JsonObject>,
+            nowMillis: Long,
+        ): List<OperatorBusArrival> {
+            val visitKeys = stop.visits.map(::kmbVisitKey).toSet()
+            val acc = HashMap<String, Bucket>()
+            for (row in rows) {
+                val route = row["route"].textOrNull() ?: continue
+                if (BusOperator.isLongWinRoute(route) != (stop.op == BusOperator.LWB)) continue
+                val key = "$route|${row["dir"].textOrNull()}|${row["service_type"].textOrNull()}|${row["seq"].intOrNull()}"
+                if (key !in visitKeys) continue
+                acc.getOrPut(key) { Bucket() }.add(
+                    parseEtaMillis(row["eta"].textOrNull(), nowMillis), row["rmk_tc"].textOrNull(),
+                )
+            }
+            return cards(stop, acc, ::kmbVisitKey)
+        }
+
+        private fun cards(
+            stop: OperatorBusStop,
+            acc: Map<String, Bucket>,
+            visitKey: (OperatorBusVisit) -> String?,
+        ): List<OperatorBusArrival> {
+            val shown = HashSet<String>()
+            return stop.visits.mapNotNull { visit ->
+                val key = visitKey(visit)
+                if (key != null && !shown.add(key)) return@mapNotNull null
+                val bucket = key?.let(acc::get)
+                OperatorBusArrival(
+                    id = visit.id,
+                    route = visit.route,
+                    destination = visit.destination,
+                    eta = bucket?.eta?.distinct()?.sorted().orEmpty(),
+                    remark = bucket?.remark,
+                )
+            }
+        }
 
         internal fun uniqueVisitId(
             stopId: String,

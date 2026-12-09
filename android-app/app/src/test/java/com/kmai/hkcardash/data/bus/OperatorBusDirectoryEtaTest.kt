@@ -12,6 +12,25 @@ class OperatorBusDirectoryEtaTest {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
+    fun longWinDuplicateCatalogueAliasesShowOneCardPerVisit() {
+        val stop = stop(
+            BusOperator.LWB,
+            "pole",
+            listOf(
+                visit("alias-a", "A41", "機場", sequence = 4),
+                visit("alias-b", "A41", "機場", sequence = 4),
+                visit("return", "A41", "石門", direction = "I", sequence = 4),
+            ),
+        )
+        val event = row(
+            """{"co":"KMB","route":"A41","dir":"O","service_type":1,"seq":4,"eta":"2026-12-09T17:30:00+08:00","rmk_tc":"原定班次"}""",
+        )
+        val cards = OperatorBusDirectory.kmbArrivalCards(stop, listOf(event, event), NOW)
+        assertEquals(listOf("機場", "石門"), cards.map { it.destination })
+        assertEquals(listOf(listOf(eta("2026-12-09T17:30:00+08:00")), emptyList()), cards.map { it.eta })
+    }
+
+    @Test
     fun nlbStop1Route1CollapsesCatalogueDuplicatesToOneTaiORow() {
         val visits = (1..6).map { seq ->
             visit(id = "dup$seq", route = "1", destination = "大澳", sequence = seq)
