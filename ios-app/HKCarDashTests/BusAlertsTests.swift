@@ -1038,7 +1038,7 @@ final class BusAlertsTests: XCTestCase {
         XCTAssertNil(manager1.record(for: target))
         XCTAssertFalse(manager1.isConfirmedArmed(for: target))
 
-        // 3) Pending survives relaunch and cancel targets the exact prior alertId
+        // 3) Pending survives relaunch; cancel 409 + GET transport failure keeps pending persisted
         let transport2 = MockHTTPTransport()
         let push2 = MockPushSystem()
         push2.status = .authorized
@@ -1050,13 +1050,38 @@ final class BusAlertsTests: XCTestCase {
             defaults: testDefaults)
         XCTAssertEqual(manager2.pendingArmAttempt(for: target), pending)
 
-        transport2.enqueue(status: 200, json: ["state": "cancelled"])
+        transport2.enqueue(status: 409, json: ["state": "sending", "error": "conflict", "message": "Alert is currently sending"])
+        transport2.enqueueError(URLError(.timedOut))
         await manager2.cancel(target: target)
 
-        XCTAssertEqual(transport2.requests.count, 1)
+        XCTAssertEqual(transport2.requests.count, 2)
         XCTAssertEqual(transport2.requests[0].method, "DELETE")
         XCTAssertTrue(transport2.requests[0].url.hasSuffix("/alerts/\(pending.alertId)"))
-        XCTAssertNil(manager2.pendingArmAttempt(for: target))
-        XCTAssertNil(manager2.errorMessage(for: target))
+        XCTAssertEqual(transport2.requests[1].method, "GET")
+        XCTAssertTrue(transport2.requests[1].url.hasSuffix("/alerts/\(pending.alertId)"))
+        XCTAssertEqual(manager2.pendingArmAttempt(for: target), pending)
+        XCTAssertNil(manager2.record(for: target))
+        XCTAssertNotNil(manager2.errorMessage(for: target))
+
+        // 4) Same pending survives relaunch and subsequent cancel succeeds on the exact prior alertId
+        let transport3 = MockHTTPTransport()
+        let push3 = MockPushSystem()
+        push3.status = .authorized
+        let manager3 = BusAlertManager(
+            baseURL: sampleBaseURL,
+            transport: transport3,
+            credentialStore: BusAlertCredentialStore(storage: storage),
+            pushSystem: push3,
+            defaults: testDefaults)
+        XCTAssertEqual(manager3.pendingArmAttempt(for: target), pending)
+
+        transport3.enqueue(status: 200, json: ["state": "cancelled"])
+        await manager3.cancel(target: target)
+
+        XCTAssertEqual(transport3.requests.count, 1)
+        XCTAssertEqual(transport3.requests[0].method, "DELETE")
+        XCTAssertTrue(transport3.requests[0].url.hasSuffix("/alerts/\(pending.alertId)"))
+        XCTAssertNil(manager3.pendingArmAttempt(for: target))
+        XCTAssertNil(manager3.errorMessage(for: target))
     }
 }

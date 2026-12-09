@@ -497,14 +497,17 @@ final class BusAlertManager: ObservableObject {
             switch err {
             case .conflict(let serverState, _):
                 // 409 during `sending` or terminal state: NEVER claim cancellation!
-                if pendingArmAttemptsByTargetKey[key]?.alertId.lowercased() == alertId.lowercased() {
-                    pendingArmAttemptsByTargetKey.removeValue(forKey: key)
-                }
                 if let serverState, let existing, existing.id.lowercased() == alertId.lowercased() {
                     alertsByTargetKey[key] = replacingState(existing, with: serverState)
+                    if pendingArmAttemptsByTargetKey[key]?.alertId.lowercased() == alertId.lowercased() {
+                        pendingArmAttemptsByTargetKey.removeValue(forKey: key)
+                    }
                 } else if let refreshed = try? await client.getAlert(credentials: creds, alertId: alertId),
                           refreshed.id.lowercased() == alertId.lowercased() {
                     alertsByTargetKey[key] = refreshed
+                    if pendingArmAttemptsByTargetKey[key]?.alertId.lowercased() == alertId.lowercased() {
+                        pendingArmAttemptsByTargetKey.removeValue(forKey: key)
+                    }
                 }
                 bumpRevision(for: key)
                 persistAlerts(installId: creds.installId)
