@@ -221,7 +221,7 @@ final class BusAlertManager: ObservableObject {
                     }
                 } catch BusAlertAPIError.invalidCredentials {
                     guard self.storeEpoch == startEpoch,
-                          self.credentialStore.loadExisting()?.installId == creds.installId else {
+                          self.isCurrentRegistration(installId: creds.installId, tokenHex: normalized) else {
                         return
                     }
                     self.handleLostCredentials(clearKeychain: true)
@@ -312,6 +312,9 @@ final class BusAlertManager: ObservableObject {
                 try await client.registerInstallation(credentials: initialCreds, apnsTokenHex: tokenHex)
             }
         } catch BusAlertAPIError.invalidCredentials {
+            guard isCurrentRegistration(installId: creds.installId, tokenHex: tokenHex) else {
+                return
+            }
             // Server rejected this installId/secret pair -> rotate cleanly once.
             clearLocalAlerts()
             guard let rotated = credentialStore.rotate() else {
@@ -326,6 +329,8 @@ final class BusAlertManager: ObservableObject {
                 ) {
                     try await client.registerInstallation(credentials: rotated, apnsTokenHex: tokenHex)
                 }
+            } catch is CancellationError {
+                return
             } catch let retryErr as BusAlertAPIError {
                 lastErrorByTargetKey[key] = retryErr.userMessage
                 return
@@ -333,6 +338,8 @@ final class BusAlertManager: ObservableObject {
                 lastErrorByTargetKey[key] = BusAlertAPIError.transportError(error.localizedDescription).userMessage
                 return
             }
+        } catch is CancellationError {
+            return
         } catch let err as BusAlertAPIError {
             lastErrorByTargetKey[key] = err.userMessage
             return
@@ -586,6 +593,10 @@ final class BusAlertManager: ObservableObject {
 
     // MARK: - Private Helpers
 
+    private func isCurrentRegistration(installId: String, tokenHex: String) -> Bool {
+        apnsTokenHex == tokenHex && credentialStore.loadExisting()?.installId == installId
+    }
+
     private func registerInstallationIfNeeded(
         installId: String,
         tokenHex: String,
@@ -594,12 +605,25 @@ final class BusAlertManager: ObservableObject {
         let key = RegistrationKey(installId: installId, tokenHex: tokenHex)
 
         while true {
+            guard isCurrentRegistration(installId: installId, tokenHex: tokenHex) else {
+                throw CancellationError()
+            }
             if lastRegisteredInstallId == installId && lastRegisteredTokenHex == tokenHex {
                 return
             }
             if let pending = inFlightRegistration {
                 if pending.key == key {
-                    try await pending.task.value
+                    do {
+                        try await pending.task.value
+                    } catch {
+                        guard isCurrentRegistration(installId: installId, tokenHex: tokenHex) else {
+                            throw CancellationError()
+                        }
+                        throw error
+                    }
+                    guard isCurrentRegistration(installId: installId, tokenHex: tokenHex) else {
+                        throw CancellationError()
+                    }
                     return
                 }
                 _ = try? await pending.task.value
@@ -615,16 +639,35 @@ final class BusAlertManager: ObservableObject {
                     self.inFlightRegistration = nil
                 }
             }
-            try await perform()
-            if let self,
-               self.apnsTokenHex == tokenHex,
-               self.credentialStore.loadExisting()?.installId == installId {
-                self.lastRegisteredTokenHex = tokenHex
-                self.lastRegisteredInstallId = installId
+            guard let self, self.isCurrentRegistration(installId: installId, tokenHex: tokenHex) else {
+                throw CancellationError()
             }
+            do {
+                try await perform()
+            } catch {
+                guard self.isCurrentRegistration(installId: installId, tokenHex: tokenHex) else {
+                    throw CancellationError()
+                }
+                throw error
+            }
+            guard self.isCurrentRegistration(installId: installId, tokenHex: tokenHex) else {
+                throw CancellationError()
+            }
+            self.lastRegisteredTokenHex = tokenHex
+            self.lastRegisteredInstallId = installId
         }
         inFlightRegistration = (id: taskId, key: key, task: task)
-        try await task.value
+        do {
+            try await task.value
+        } catch {
+            guard isCurrentRegistration(installId: installId, tokenHex: tokenHex) else {
+                throw CancellationError()
+            }
+            throw error
+        }
+        guard isCurrentRegistration(installId: installId, tokenHex: tokenHex) else {
+            throw CancellationError()
+        }
     }
 
     private func bumpRevision(for key: String) {
