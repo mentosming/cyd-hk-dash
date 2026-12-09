@@ -29,6 +29,7 @@ final class DashCoordinator: NSObject, ObservableObject {
     let central = DashCentral()
     let live = LiveDataStore()            // journey + fuel, works with no display
     let meterStore = MeterStore()
+    let kmbStopStore = KMBStopStore()
     lazy var meterQuery = MeterQueryService(store: meterStore)
     // City data (weather/air/tide/finance/hospital/carpark/transit) for the
     // customizable dashboard + widgets. Shares HolidayService with `live`.

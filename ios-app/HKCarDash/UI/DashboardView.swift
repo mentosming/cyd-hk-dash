@@ -68,6 +68,18 @@ struct DashboardView: View {
                     await city.refresh(config: config)     // per-service staleness inside
                 }
             }
+            .onAppear {
+                let latest = DashboardConfig.current
+                if latest != config {
+                    config = latest
+                    Task { await city.refresh(config: latest) }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .dashboardConfigDidChange)) { _ in
+                let latest = DashboardConfig.current
+                config = latest
+                Task { await city.refresh(config: latest) }
+            }
             .sheet(isPresented: $showEditor, onDismiss: reloadConfig) {
                 DashboardEditorView().environmentObject(coordinator)
             }
@@ -85,11 +97,11 @@ struct DashboardView: View {
     private var headerBar: some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 1) {
-                Text("HK CarDash")
-                    .font(.caption.weight(.semibold))
+                Text(Brand.appDisplayName)
+                    .font(Brand.textMedium(12, relativeTo: .caption))
                     .foregroundStyle(Brand.inkMuted)
                 Text("今日")
-                    .font(.system(size: 34, weight: .heavy, design: .rounded))
+                    .font(Brand.displayHeavy(34, relativeTo: .largeTitle))
                     .foregroundStyle(Brand.ink)
             }
             Spacer()
@@ -389,7 +401,7 @@ struct DashboardView: View {
         case .fuel:
             FuelCard(live: live, isCompact: isCompact)
         case .meters:
-            MetersCard(isCompact: isCompact) { router.tab = .map }
+            MetersCard(isCompact: isCompact) { router.openParkingMap() }
         case .weather:
             WeatherCardView(snapshot: city.weather, isCompact: isCompact)
         case .aqhi:
@@ -410,15 +422,35 @@ struct DashboardView: View {
                              isCompact: isCompact)
         case .transit:
             let lines = card.transitLines.map { line in
-                TransitDisplayLine(
+                let stopId = line.params["stop"]
+                let resolvedStopName = line.stopName
+                    ?? stopId.flatMap { coordinator.kmbStopStore.stop(id: $0)?.nameTc }
+                return TransitDisplayLine(
                     label: line.label,
                     op: line.params["op"] ?? "kmb",
                     etas: city.transitETAs[line.etaKey],
-                    freshness: city.transitFreshness(for: line.etaKey))
+                    freshness: city.transitFreshness(for: line.etaKey),
+                    stopId: stopId,
+                    stopName: resolvedStopName,
+                    route: line.params["route"],
+                    destName: line.destName,
+                    dir: line.params["dir"],
+                    serviceType: line.params["serviceType"])
             }
-            TransitCardView(lines: lines, now: now, isCompact: isCompact) {
-                configuringCardID = card.id
-            }
+            TransitCardView(
+                lines: lines,
+                now: now,
+                isCompact: isCompact,
+                onConfigure: { configuringCardID = card.id },
+                onOpenMapStop: { line in
+                    if let stopId = line.stopId, !stopId.isEmpty {
+                        router.openBusStop(
+                            stopId: stopId,
+                            route: line.route,
+                            dir: line.dir,
+                            serviceType: line.serviceType)
+                    }
+                })
         case .trafficNews:
             TrafficNewsCardView(incidents: city.trafficIncidents, isCompact: isCompact)
         case .sushiro:

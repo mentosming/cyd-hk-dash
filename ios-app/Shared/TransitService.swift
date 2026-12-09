@@ -1,9 +1,119 @@
-// Transit ETAs (KMB / Citybus / MTR heavy rail) for the 4-byte Transit TLV.
+// Transit ETAs (KMB / Citybus / MTR heavy rail) for the 4-byte Transit TLV
+// and the 香港有格 KMB bus map + station board.
 // One request per configured card per tick — only the instances the layout
 // actually references are fetched.
 import Foundation
 
+/// Exact KMB route-at-stop branch key: never infers direction from stop name
+/// and keeps bidirectional stops, special service types, and circular-route
+/// repeat stop sequences distinct.
+struct KMBBranchKey: Hashable, Codable, Equatable {
+    let stopId: String
+    let route: String
+    let dir: String          // "O" or "I"
+    let serviceType: String  // "1", "2", ...
+    let seq: Int             // stop sequence along route (0 if unknown)
+
+    init(stopId: String, route: String, dir: String, serviceType: String, seq: Int = 0) {
+        self.stopId = stopId
+        self.route = route.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        self.dir = dir.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let st = serviceType.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.serviceType = st.isEmpty ? "1" : st
+        self.seq = max(0, seq)
+    }
+
+    var canonicalKey: String {
+        "\(stopId)|\(route)|\(dir)|\(serviceType)|\(seq)"
+    }
+
+    var directionPathSegment: String {
+        dir == "I" ? "inbound" : "outbound"
+    }
+
+    var transitParams: [String: String] {
+        [
+            "op": "kmb",
+            "stop": stopId,
+            "route": route,
+            "dir": dir,
+            "serviceType": serviceType,
+        ]
+    }
+}
+
+/// One parsed KMB ETA entry with absolute timestamp, scheduled/no-service flags,
+/// upstream remark, and upstream data_timestamp.
+struct KMBETAItem: Equatable, Codable {
+    let etaSeq: Int
+    let etaDate: Date?
+    let minutes: UInt8
+    let isScheduled: Bool
+    let isNoService: Bool
+    let remarkTc: String
+    let dataTimestamp: Date?
+}
+
+/// One grouped route branch serving a KMB stop (grouped by stop+route+dir+serviceType+seq).
+struct KMBStopBoardRoute: Identifiable, Equatable {
+    let branch: KMBBranchKey
+    let destTc: String
+    let destEn: String
+    let etas: [KMBETAItem]
+    let dataTimestamp: Date?
+    let hadExpiredOnly: Bool
+
+    var id: String { branch.canonicalKey }
+
+    var hasLiveETA: Bool {
+        etas.contains { !$0.isScheduled && !$0.isNoService && $0.minutes < DashProtocol.etaNoService }
+    }
+
+    var hasScheduledOnly: Bool {
+        !hasLiveETA && etas.contains { $0.isScheduled }
+    }
+
+    var hasNoServiceOnly: Bool {
+        !hasLiveETA && !hasScheduledOnly && etas.contains { $0.isNoService }
+    }
+
+    var summaryETAs: TransitService.ETAs {
+        var mins: [UInt8] = [DashProtocol.etaNA, DashProtocol.etaNA, DashProtocol.etaNA]
+        var dates: [Date?] = [nil, nil, nil]
+        var remarks: [String?] = [nil, nil, nil]
+        var schedMask: UInt8 = 0
+        var i = 0
+        for item in etas.prefix(3) {
+            mins[i] = item.minutes
+            dates[i] = item.etaDate
+            remarks[i] = item.remarkTc.isEmpty ? nil : item.remarkTc
+            if item.isScheduled { schedMask |= (1 << i) }
+            i += 1
+        }
+        var flags: UInt8 = 0
+        if hasScheduledOnly { flags |= 0x01 }
+        return TransitService.ETAs(
+            minutes: mins,
+            flags: flags,
+            etaDates: dates,
+            scheduledMask: schedMask,
+            dataTimestamp: dataTimestamp,
+            remarks: remarks)
+    }
+}
+
+/// Complete parsed response from `/v1/transport/kmb/stop-eta/{stop_id}`.
+struct KMBStopBoardSnapshot: Equatable {
+    let stopId: String
+    let routes: [KMBStopBoardRoute]
+    let sourceTimestamp: Date?
+    let fetchedAt: Date
+}
+
 final class TransitService {
+    /// Rejects genuinely expired ETA samples older than -60s relative to `now`.
+    static let expiredETAToleranceSeconds: TimeInterval = -60
+
     /// Card params (stored in ScreenLayout.Card.params):
     ///  op: "kmb" | "ctb" | "mtr"
     ///  kmb: stop, route, serviceType (default "1"), dir ("O"/"I")
@@ -12,6 +122,59 @@ final class TransitService {
     struct ETAs: Equatable, Codable {
         var minutes: [UInt8] = [DashProtocol.etaNA, DashProtocol.etaNA, DashProtocol.etaNA]
         var flags: UInt8 = 0
+        /// Optional rich metadata (backward-compatible with existing AppGroup caches).
+        var etaDates: [Date?]? = nil
+        /// Bitmask (bits 0..2) indicating whether each ETA slot is 原定班次 (scheduled).
+        var scheduledMask: UInt8? = nil
+        /// Upstream `data_timestamp` when provided by the operator API.
+        var dataTimestamp: Date? = nil
+        /// Optional upstream remarks (`rmk_tc`) per slot.
+        var remarks: [String?]? = nil
+
+        init(minutes: [UInt8] = [DashProtocol.etaNA, DashProtocol.etaNA, DashProtocol.etaNA],
+             flags: UInt8 = 0,
+             etaDates: [Date?]? = nil,
+             scheduledMask: UInt8? = nil,
+             dataTimestamp: Date? = nil,
+             remarks: [String?]? = nil) {
+            self.minutes = minutes
+            self.flags = flags
+            self.etaDates = etaDates
+            self.scheduledMask = scheduledMask
+            self.dataTimestamp = dataTimestamp
+            self.remarks = remarks
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case minutes, flags, etaDates, scheduledMask, dataTimestamp, remarks
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            minutes = try c.decodeIfPresent([UInt8].self, forKey: .minutes)
+                ?? [DashProtocol.etaNA, DashProtocol.etaNA, DashProtocol.etaNA]
+            flags = try c.decodeIfPresent(UInt8.self, forKey: .flags) ?? 0
+            etaDates = try c.decodeIfPresent([Date?].self, forKey: .etaDates)
+            scheduledMask = try c.decodeIfPresent(UInt8.self, forKey: .scheduledMask)
+            dataTimestamp = try c.decodeIfPresent(Date.self, forKey: .dataTimestamp)
+            remarks = try c.decodeIfPresent([String?].self, forKey: .remarks)
+        }
+
+        func isScheduled(at index: Int) -> Bool {
+            guard index >= 0, index < 3 else { return false }
+            if let mask = scheduledMask, (mask & (1 << index)) != 0 { return true }
+            return index == 0 && minutes[0] == DashProtocol.etaNA && (flags & 0x01) != 0
+        }
+
+        func etaDate(at index: Int) -> Date? {
+            guard let etaDates, etaDates.indices.contains(index) else { return nil }
+            return etaDates[index]
+        }
+
+        func remark(at index: Int) -> String? {
+            guard let remarks, remarks.indices.contains(index) else { return nil }
+            return remarks[index]
+        }
     }
 
     // MARK: App Group last-good cache (widget fallback when a live fetch fails)
@@ -45,31 +208,33 @@ final class TransitService {
     }
 
     /// Live fetch that also writes the last-good cache on success.
-    func fetchAndCache(params: [String: String], now: Date = Date()) async -> ETAs? {
-        guard let etas = await fetch(params: params, now: now) else { return nil }
-        Self.writeCache(etas, params: params)
+    func fetchAndCache(params: [String: String], stopSeq: Int? = nil, now: Date = Date()) async -> ETAs? {
+        guard let etas = await fetch(params: params, stopSeq: stopSeq, now: now) else { return nil }
+        Self.writeCache(etas, params: params, at: etas.dataTimestamp ?? now)
         return etas
     }
 
-    func fetch(params: [String: String], now: Date = Date()) async -> ETAs? {
+    func fetch(params: [String: String], stopSeq: Int? = nil, now: Date = Date()) async -> ETAs? {
         switch params["op"] {
         case "kmb":
             guard let stop = params["stop"], let route = params["route"] else { return nil }
             let st = params["serviceType"] ?? "1"
-            let url = URL(string:
-                "https://data.etabus.gov.hk/v1/transport/kmb/eta/\(stop)/\(route)/\(st)")!
+            guard let url = URL(string:
+                "https://data.etabus.gov.hk/v1/transport/kmb/eta/\(stop)/\(route)/\(st)")
+            else { return nil }
             guard let data = await Self.get(url) else { return nil }
-            return Self.parseBusETA(data, dir: params["dir"] ?? "O", now: now)
+            return Self.parseBusETA(data, dir: params["dir"] ?? "O", seq: stopSeq, now: now)
         case "ctb":
             guard let stop = params["stop"], let route = params["route"] else { return nil }
-            let url = URL(string:
-                "https://rt.data.gov.hk/v2/transport/citybus/eta/CTB/\(stop)/\(route)")!
+            guard let url = URL(string:
+                "https://rt.data.gov.hk/v2/transport/citybus/eta/CTB/\(stop)/\(route)")
+            else { return nil }
             guard let data = await Self.get(url) else { return nil }
-            return Self.parseBusETA(data, dir: params["dir"] ?? "O", now: now)
+            return Self.parseBusETA(data, dir: params["dir"] ?? "O", seq: nil, now: now)
         case "mtr":
             guard let line = params["line"], let sta = params["sta"] else { return nil }
-            let url = URL(string: "https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php"
-                + "?line=\(line)&sta=\(sta)")!
+            guard let url = URL(string: "https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php"
+                + "?line=\(line)&sta=\(sta)") else { return nil }
             guard let data = await Self.get(url) else { return nil }
             return Self.parseMTR(data, line: line, sta: sta,
                                  dir: params["dir"] ?? "UP", now: now)
@@ -84,77 +249,299 @@ final class TransitService {
         return try? await URLSession.shared.data(for: req).0
     }
 
-    /// One route serving a stop, with its next ETAs.
+    // MARK: ISO8601 & KMB remark helpers
+
+    static func parseISO8601(_ raw: String?) -> Date? {
+        guard let raw else { return nil }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        let standard = ISO8601DateFormatter()
+        if let d = standard.date(from: s) { return d }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: s)
+    }
+
+    static func isScheduledRemark(rmkTc: String, rmkEn: String) -> Bool {
+        rmkTc.contains("原定班次") || rmkTc.contains("原定")
+            || rmkEn.localizedCaseInsensitiveContains("scheduled")
+    }
+
+    static func isNoServiceRemark(rmkTc: String, rmkEn: String) -> Bool {
+        rmkTc.contains("尾班") || rmkTc.contains("最後") || rmkTc.contains("服務已完結")
+            || rmkEn.localizedCaseInsensitiveContains("last bus")
+    }
+
+    private static func parseInt(_ raw: Any?) -> Int? {
+        if let i = raw as? Int { return i }
+        if let s = raw as? String { return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.intValue }
+        return nil
+    }
+
+    private static func parseServiceType(_ raw: Any?) -> String {
+        if let s = raw as? String {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "1" : trimmed
+        }
+        if let i = raw as? Int { return String(i) }
+        if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.stringValue }
+        return "1"
+    }
+
+    /// One route serving a stop, with its next ETAs (used by ESP32 站頭模式).
     struct StopRoute { let route: String; let destTc: String; let minutes: [UInt8]; let flags: UInt8 }
 
-    /// All routes at a KMB stop (stop-eta API), each with its next 3 ETAs,
-    /// soonest-arriving route first. Powers the "站頭模式" bus board.
-    static func kmbStopETAs(stopId: String, now: Date = Date()) async -> [StopRoute] {
-        let url = URL(string: "https://data.etabus.gov.hk/v1/transport/kmb/stop-eta/\(stopId)")!
-        guard let data = await get(url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rows = root["data"] as? [[String: Any]] else { return [] }
-        let iso = ISO8601DateFormatter()
-        struct Key: Hashable { let route: String; let st: Int; let dir: String }
-        var groups: [Key: (dest: String, etas: [(seq: Int, min: UInt8, sched: Bool)])] = [:]
+    /// Fetch and parse `/v1/transport/kmb/stop-eta/{stop_id}` with full branch grouping
+    /// (stopId + route + dir + serviceType + seq), absolute ETA retention, expired-sample
+    /// rejection, scheduled-bus distinction, and honest upstream `data_timestamp`.
+    static func fetchKMBStopBoard(stopId: String, now: Date = Date()) async -> KMBStopBoardSnapshot? {
+        guard !stopId.isEmpty,
+              let url = URL(string: "https://data.etabus.gov.hk/v1/transport/kmb/stop-eta/\(stopId)"),
+              let data = await get(url) else { return nil }
+        return parseKMBStopBoard(data, stopId: stopId, now: now)
+    }
+
+    static func parseKMBStopBoard(_ data: Data, stopId: String, now: Date) -> KMBStopBoardSnapshot? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = root["data"] as? [[String: Any]] else { return nil }
+
+        let generatedTimestamp = parseISO8601(root["generated_timestamp"] as? String)
+
+        struct GroupAcc {
+            var destTc: String = ""
+            var destEn: String = ""
+            var items: [KMBETAItem] = []
+            var oldestDataTimestamp: Date? = nil
+            var sawExpired: Bool = false
+        }
+
+        var groups: [KMBBranchKey: GroupAcc] = [:]
+        var overallOldestTimestamp: Date? = nil
+
         for row in rows {
-            guard let route = row["route"] as? String else { continue }
-            let key = Key(route: route, st: row["service_type"] as? Int ?? 1,
-                          dir: row["dir"] as? String ?? "O")
-            var g = groups[key] ?? ("", [])
-            g.dest = row["dest_tc"] as? String ?? g.dest
-            let seq = row["eta_seq"] as? Int ?? 0
-            if let s = row["eta"] as? String, let d = iso.date(from: s) {
-                let mins = Int((d.timeIntervalSince(now) / 60).rounded(.up))
-                g.etas.append((seq, mins <= 0 ? DashProtocol.etaArriving
-                                              : UInt8(clamping: min(mins, 250)), false))
+            guard let rawRoute = row["route"] as? String else { continue }
+            let route = rawRoute.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            guard !route.isEmpty else { continue }
+            let dir = ((row["dir"] as? String) ?? "O").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let st = parseServiceType(row["service_type"])
+            let seq = parseInt(row["seq"]) ?? 0
+            let key = KMBBranchKey(stopId: stopId, route: route, dir: dir, serviceType: st, seq: seq)
+
+            var acc = groups[key] ?? GroupAcc()
+            if let dtc = row["dest_tc"] as? String, !dtc.isEmpty { acc.destTc = dtc }
+            if let den = row["dest_en"] as? String, !den.isEmpty { acc.destEn = den }
+
+            let etaSeq = parseInt(row["eta_seq"]) ?? (acc.items.count + 1)
+            let rmkTc = ((row["rmk_tc"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rmkEn = ((row["rmk_en"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rowTs = parseISO8601(row["data_timestamp"] as? String)
+            if let rowTs {
+                acc.oldestDataTimestamp = acc.oldestDataTimestamp.map { min($0, rowTs) } ?? rowTs
+                overallOldestTimestamp = overallOldestTimestamp.map { min($0, rowTs) } ?? rowTs
+            }
+
+            let scheduled = isScheduledRemark(rmkTc: rmkTc, rmkEn: rmkEn)
+            let noService = isNoServiceRemark(rmkTc: rmkTc, rmkEn: rmkEn)
+
+            if let etaStr = row["eta"] as? String, !etaStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let etaDate = parseISO8601(etaStr) else {
+                    groups[key] = acc
+                    continue
+                }
+                let delta = etaDate.timeIntervalSince(now)
+                if delta < expiredETAToleranceSeconds {
+                    // Genuinely expired sample — reject for UI.
+                    acc.sawExpired = true
+                    groups[key] = acc
+                    continue
+                }
+                let mins: UInt8
+                if delta <= 0 {
+                    mins = DashProtocol.etaArriving
+                } else {
+                    let rounded = Int((delta / 60).rounded(.up))
+                    mins = rounded <= 0 ? DashProtocol.etaArriving : UInt8(clamping: min(rounded, 250))
+                }
+                acc.items.append(KMBETAItem(
+                    etaSeq: etaSeq,
+                    etaDate: etaDate,
+                    minutes: mins,
+                    isScheduled: scheduled,
+                    isNoService: false,
+                    remarkTc: rmkTc,
+                    dataTimestamp: rowTs))
             } else {
-                g.etas.append((seq, DashProtocol.etaNA, true))
+                // Null or empty ETA: distinguish last bus / scheduled / remark-only / no-data.
+                if noService {
+                    acc.items.append(KMBETAItem(
+                        etaSeq: etaSeq,
+                        etaDate: nil,
+                        minutes: DashProtocol.etaNoService,
+                        isScheduled: false,
+                        isNoService: true,
+                        remarkTc: rmkTc,
+                        dataTimestamp: rowTs))
+                } else if scheduled {
+                    acc.items.append(KMBETAItem(
+                        etaSeq: etaSeq,
+                        etaDate: nil,
+                        minutes: DashProtocol.etaNA,
+                        isScheduled: true,
+                        isNoService: false,
+                        remarkTc: rmkTc.isEmpty ? "原定班次" : rmkTc,
+                        dataTimestamp: rowTs))
+                } else if !rmkTc.isEmpty {
+                    acc.items.append(KMBETAItem(
+                        etaSeq: etaSeq,
+                        etaDate: nil,
+                        minutes: DashProtocol.etaNA,
+                        isScheduled: false,
+                        isNoService: false,
+                        remarkTc: rmkTc,
+                        dataTimestamp: rowTs))
+                }
             }
-            groups[key] = g
+            groups[key] = acc
         }
-        var result: [StopRoute] = []
-        for (key, g) in groups {
-            var mins: [UInt8] = [DashProtocol.etaNA, DashProtocol.etaNA, DashProtocol.etaNA]
-            var i = 0
-            for e in g.etas.sorted(by: { $0.seq < $1.seq }) where !e.sched && i < 3 {
-                mins[i] = e.min; i += 1
+
+        var routes: [KMBStopBoardRoute] = []
+        for (key, acc) in groups {
+            let sortedItems = acc.items.sorted { a, b in
+                if a.etaSeq != b.etaSeq { return a.etaSeq < b.etaSeq }
+                return (a.etaDate ?? .distantFuture) < (b.etaDate ?? .distantFuture)
             }
-            result.append(StopRoute(route: key.route, destTc: g.dest, minutes: mins,
-                                    flags: i == 0 ? 0x01 : 0))
+            let capped = Array(sortedItems.prefix(3))
+            routes.append(KMBStopBoardRoute(
+                branch: key,
+                destTc: acc.destTc,
+                destEn: acc.destEn,
+                etas: capped,
+                dataTimestamp: acc.oldestDataTimestamp ?? generatedTimestamp,
+                hadExpiredOnly: capped.isEmpty && acc.sawExpired))
         }
-        func soon(_ r: StopRoute) -> Int {
-            let m = r.minutes[0]
-            return m == DashProtocol.etaArriving ? 0 : (m == DashProtocol.etaNA ? 999 : Int(m))
+
+        func sortRank(_ r: KMBStopBoardRoute) -> (Int, Int, String, String, String, Int) {
+            if let first = r.etas.first(where: { $0.minutes < DashProtocol.etaNoService }) {
+                let m = first.minutes == DashProtocol.etaArriving ? 0 : Int(first.minutes)
+                return (first.isScheduled ? 1 : 0, m, r.branch.route, r.branch.dir, r.branch.serviceType, r.branch.seq)
+            }
+            return (2, 999, r.branch.route, r.branch.dir, r.branch.serviceType, r.branch.seq)
         }
-        return result.sorted { soon($0) < soon($1) }
+
+        routes.sort { a, b in
+            let ra = sortRank(a), rb = sortRank(b)
+            if ra.0 != rb.0 { return ra.0 < rb.0 }
+            if ra.1 != rb.1 { return ra.1 < rb.1 }
+            let cmp = ra.2.localizedStandardCompare(rb.2)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            if ra.3 != rb.3 { return ra.3 < rb.3 }
+            if ra.4 != rb.4 { return ra.4 < rb.4 }
+            return ra.5 < rb.5
+        }
+
+        return KMBStopBoardSnapshot(
+            stopId: stopId,
+            routes: routes,
+            sourceTimestamp: overallOldestTimestamp ?? generatedTimestamp,
+            fetchedAt: now)
+    }
+
+    /// All routes at a KMB stop (stop-eta API), each with its next 3 ETAs,
+    /// soonest-arriving route first. Powers the ESP32 "站頭模式" bus board.
+    static func kmbStopETAs(stopId: String, now: Date = Date()) async -> [StopRoute] {
+        guard let board = await fetchKMBStopBoard(stopId: stopId, now: now) else { return [] }
+        return board.routes.map { r in
+            let etas = r.summaryETAs
+            return StopRoute(route: r.branch.route, destTc: r.destTc,
+                             minutes: etas.minutes, flags: etas.flags)
+        }
     }
 
     /// KMB & CTB share the shape: {"data":[{dir:"O"|"I", eta: ISO8601?|null,
-    /// rmk_tc, ...}]}. eta null = scheduled trip with no live position.
-    static func parseBusETA(_ data: Data, dir: String, now: Date) -> ETAs? {
+    /// rmk_tc, data_timestamp, ...}]}. Rejects genuinely expired samples (< -60s),
+    /// retains absolute etaDates + upstream data_timestamp, and marks 原定班次.
+    static func parseBusETA(_ data: Data, dir: String, seq: Int? = nil, now: Date) -> ETAs? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rows = root["data"] as? [[String: Any]] else { return nil }
-        let iso = ISO8601DateFormatter()
+        let wantDir = dir.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let generatedTs = parseISO8601(root["generated_timestamp"] as? String)
+
         var out = ETAs()
+        var dates: [Date?] = [nil, nil, nil]
+        var remarks: [String?] = [nil, nil, nil]
+        var schedMask: UInt8 = 0
+        var oldestTs: Date? = nil
         var idx = 0
         var sawScheduled = false
-        for row in rows where (row["dir"] as? String) == dir {
-            guard idx < 3 else { break }
-            guard let etaStr = row["eta"] as? String, let etaDate = iso.date(from: etaStr)
-            else {
-                sawScheduled = true
+        var sawNoService = false
+        var anyDate = false
+        var anyRemark = false
+
+        for row in rows {
+            guard ((row["dir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()) == wantDir else {
                 continue
             }
-            let mins = Int((etaDate.timeIntervalSince(now) / 60).rounded(.up))
-            if mins <= 0 {
-                out.minutes[idx] = DashProtocol.etaArriving
-            } else {
-                out.minutes[idx] = UInt8(clamping: min(mins, 250))
+            if let wantSeq = seq, wantSeq > 0, let rowSeq = parseInt(row["seq"]), rowSeq != wantSeq {
+                continue
             }
-            idx += 1
+            if let rowTs = parseISO8601(row["data_timestamp"] as? String) {
+                oldestTs = oldestTs.map { min($0, rowTs) } ?? rowTs
+            }
+            guard idx < 3 else { continue }
+
+            let rmkTc = ((row["rmk_tc"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rmkEn = ((row["rmk_en"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let scheduled = isScheduledRemark(rmkTc: rmkTc, rmkEn: rmkEn)
+            let noService = isNoServiceRemark(rmkTc: rmkTc, rmkEn: rmkEn)
+
+            if let etaStr = row["eta"] as? String, !etaStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let etaDate = parseISO8601(etaStr) else { continue }
+                let delta = etaDate.timeIntervalSince(now)
+                if delta < expiredETAToleranceSeconds {
+                    continue
+                }
+                let mins = Int((delta / 60).rounded(.up))
+                out.minutes[idx] = mins <= 0 ? DashProtocol.etaArriving
+                                             : UInt8(clamping: min(mins, 250))
+                dates[idx] = etaDate
+                anyDate = true
+                if scheduled {
+                    schedMask |= (1 << idx)
+                    sawScheduled = true
+                }
+                if !rmkTc.isEmpty {
+                    remarks[idx] = rmkTc
+                    anyRemark = true
+                }
+                idx += 1
+            } else {
+                if noService {
+                    sawNoService = true
+                } else {
+                    sawScheduled = true
+                }
+            }
         }
-        if idx == 0 && sawScheduled { out.flags |= 0x01 }  // timetable only
+
+        if idx == 0 {
+            if sawNoService {
+                out.minutes[0] = DashProtocol.etaNoService
+            } else if sawScheduled {
+                out.flags |= 0x01  // timetable only
+            }
+        } else if schedMask != 0 {
+            // If every populated slot is scheduled, set timetable flag as well.
+            let fullMask: UInt8 = UInt8((1 << idx) - 1)
+            if (schedMask & fullMask) == fullMask {
+                out.flags |= 0x01
+            }
+        }
+
+        if anyDate { out.etaDates = dates }
+        if schedMask != 0 { out.scheduledMask = schedMask }
+        if anyRemark { out.remarks = remarks }
+        out.dataTimestamp = oldestTs ?? generatedTs
         return out
     }
 

@@ -170,8 +170,8 @@ struct TransitSkinView: View {
             VStack(spacing: 4) {
                 HStack(spacing: 5) {
                     Text("到站站牌")
-                        .font(.caption2.weight(.heavy))
-                        .foregroundStyle(Brand.vermilion)
+                        .font(Brand.displayExtraBold(11, relativeTo: .caption2))
+                        .foregroundStyle(Brand.kmbRed)
                     Spacer(minLength: 2)
                     Image("ArrivalBus")
                         .resizable()
@@ -179,10 +179,10 @@ struct TransitSkinView: View {
                         .frame(height: family == .systemSmall ? 18 : 22)
                         .accessibilityHidden(true)
                     Text("預計到站")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(Brand.textMedium(9, relativeTo: .caption2))
                         .foregroundStyle(Brand.ivoryCard)
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Brand.vermilion, in: RoundedRectangle(cornerRadius: 4))
+                        .background(Brand.kmbRed, in: RoundedRectangle(cornerRadius: 4))
                 }
 
                 ForEach(Array(lines.prefix(rowCount).enumerated()), id: \.offset) { idx, line in
@@ -197,12 +197,11 @@ struct TransitSkinView: View {
                         displayDate: entryDate)
                     HStack(alignment: .center, spacing: 6) {
                         Text(s.route.isEmpty ? line.label : s.route)
-                            .font(.system(size: family == .systemSmall ? 14 : 17,
-                                          weight: .heavy, design: .rounded))
+                            .font(Brand.displayHeavy(family == .systemSmall ? 14 : 17, relativeTo: .subheadline))
                             .foregroundStyle(Brand.ivoryCard)
                             .lineLimit(1)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Brand.vermilion, in: RoundedRectangle(cornerRadius: 5))
+                            .background(Brand.kmbRed, in: RoundedRectangle(cornerRadius: 5))
                         if !s.dest.isEmpty {
                             Text(s.dest)
                                 .font(.system(size: family == .systemSmall ? 10 : 12, weight: .semibold))

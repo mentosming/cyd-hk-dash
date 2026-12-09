@@ -91,6 +91,154 @@ enum TransitCatalog {
     }
 
     private static var routeCache: [String: [BusRoute]] = [:]
+    private static var kmbVariantCache: [KMBRouteVariant]?
+
+    /// Full KMB route variant preserving direction (`O`/`I`) and `serviceType`
+    /// so bus search can inspect outbound, inbound, and special departures.
+    struct KMBRouteVariant: Identifiable, Equatable {
+        let route: String
+        let bound: String        // "O" or "I"
+        let serviceType: String  // "1", "2", ...
+        let origTC: String
+        let destTC: String
+        var id: String { "\(route)|\(bound)|\(serviceType)" }
+    }
+
+    /// One stop from `/v1/transport/kmb/stop` (lat/long arrive as strings).
+    struct KMBStop: Identifiable, Codable, Equatable {
+        let id: String        // exact 16-char KMB stop id
+        let nameTc: String
+        let nameEn: String
+        let nameSc: String
+        let lat: Double
+        let long: Double
+
+        /// Short stable identifier suffix to help disambiguate same-name stop pairs.
+        var shortCode: String { String(id.suffix(6)) }
+    }
+
+    /// One ordered stop along a KMB route from `/route-stop/{route}/{outbound|inbound}/{serviceType}`.
+    struct KMBRouteStop: Identifiable, Equatable {
+        let seq: Int
+        let stopId: String
+        let stop: KMBStop?
+
+        var id: String { "\(seq)-\(stopId)" }
+        var displayName: String { stop?.nameTc ?? stopId }
+    }
+
+    /// Parses `/v1/transport/kmb/stop` JSON. Preserves every distinct `stop` ID
+    /// (including same-name pairs on opposite sides of a road) and parses string
+    /// `lat`/`long` values while rejecting invalid coordinates.
+    static func parseKMBStops(_ data: Data) -> [KMBStop] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = root["data"] as? [[String: Any]] else { return [] }
+        var seen = Set<String>()
+        var out: [KMBStop] = []
+        out.reserveCapacity(rows.count)
+        for row in rows {
+            guard let rawId = row["stop"] as? String else { continue }
+            let id = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, !seen.contains(id) else { continue }
+            guard let lat = parseCoord(row["lat"]), let lng = parseCoord(row["long"]),
+                  lat >= 22.0, lat <= 22.65, lng >= 113.8, lng <= 114.55 else { continue }
+            let nameTc = ((row["name_tc"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let nameEn = ((row["name_en"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let nameSc = ((row["name_sc"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            seen.insert(id)
+            out.append(KMBStop(
+                id: id,
+                nameTc: nameTc.isEmpty ? (nameEn.isEmpty ? id : nameEn) : nameTc,
+                nameEn: nameEn,
+                nameSc: nameSc,
+                lat: lat,
+                long: lng))
+        }
+        return out
+    }
+
+    private static func parseCoord(_ raw: Any?) -> Double? {
+        if let s = raw as? String, let v = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)), v.isFinite {
+            return v
+        }
+        if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+            let v = n.doubleValue
+            return v.isFinite ? v : nil
+        }
+        return nil
+    }
+
+    /// Parses `/v1/transport/kmb/route-stop/{route}/{outbound|inbound}/{serviceType}`
+    /// and resolves stop metadata from the cached KMB stop dictionary (zero extra network calls).
+    static func parseKMBRouteStops(_ data: Data, stopsById: [String: KMBStop]) -> [KMBRouteStop] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = root["data"] as? [[String: Any]] else { return [] }
+        var out: [KMBRouteStop] = []
+        out.reserveCapacity(rows.count)
+        for row in rows {
+            guard let rawStop = row["stop"] as? String else { continue }
+            let stopId = rawStop.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !stopId.isEmpty else { continue }
+            let seq: Int
+            if let i = row["seq"] as? Int { seq = i }
+            else if let s = row["seq"] as? String, let i = Int(s) { seq = i }
+            else { seq = out.count + 1 }
+            out.append(KMBRouteStop(seq: seq, stopId: stopId, stop: stopsById[stopId]))
+        }
+        return out.sorted { $0.seq < $1.seq }
+    }
+
+    /// Ordered stops for an exact KMB route+direction+serviceType branch.
+    static func kmbRouteStops(
+        route: String,
+        dir: String,
+        serviceType: String,
+        stopsById: [String: KMBStop]
+    ) async -> [KMBRouteStop] {
+        let normRoute = route.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let dirSegment = dir.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "I"
+            ? "inbound" : "outbound"
+        let st = serviceType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "1" : serviceType
+        guard !normRoute.isEmpty,
+              let data = await get("https://data.etabus.gov.hk/v1/transport/kmb/route-stop/\(normRoute)/\(dirSegment)/\(st)")
+        else { return [] }
+        return parseKMBRouteStops(data, stopsById: stopsById)
+    }
+
+    /// All KMB route+bound+serviceType variants (cached per session).
+    static func kmbRouteVariants() async -> [KMBRouteVariant] {
+        if let cached = kmbVariantCache { return cached }
+        guard let d = await get("https://data.etabus.gov.hk/v1/transport/kmb/route/"),
+              let root = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let rows = root["data"] as? [[String: Any]] else { return [] }
+        var out: [KMBRouteVariant] = []
+        out.reserveCapacity(rows.count)
+        var seen = Set<String>()
+        for row in rows {
+            guard let route = (row["route"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                  !route.isEmpty,
+                  let orig = row["orig_tc"] as? String,
+                  let dest = row["dest_tc"] as? String else { continue }
+            let bound = ((row["bound"] as? String) ?? "O").uppercased()
+            let st: String
+            if let s = row["service_type"] as? String, !s.isEmpty { st = s }
+            else if let i = row["service_type"] as? Int { st = String(i) }
+            else { st = "1" }
+            let v = KMBRouteVariant(route: route, bound: bound, serviceType: st,
+                                    origTC: orig, destTC: dest)
+            if seen.insert(v.id).inserted {
+                out.append(v)
+            }
+        }
+        out.sort { a, b in
+            let cmp = a.route.localizedStandardCompare(b.route)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            if a.serviceType != b.serviceType { return a.serviceType < b.serviceType }
+            return a.bound > b.bound  // O before I
+        }
+        if !out.isEmpty { kmbVariantCache = out }
+        return out
+    }
 
     /// Whole route directory for the picker (KMB ~1300 routes, CTB ~400).
     /// KMB lists one row per route+bound+service_type — deduped to one row

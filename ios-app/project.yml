@@ -12,7 +12,7 @@ settings:
     DEVELOPMENT_TEAM: A7YC2GSU54
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.9"
-    TARGETED_DEVICE_FAMILY: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
   HKCarDash:
@@ -29,7 +29,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.kmai.hkcardash
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_CFBundleDisplayName: HK CarDash
+        INFOPLIST_KEY_CFBundleDisplayName: 香港有格
     entitlements:
       path: HKCarDash/HKCarDash.entitlements
       properties:

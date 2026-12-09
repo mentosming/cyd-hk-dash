@@ -1,8 +1,13 @@
 // Shared design tokens (app + widgets). Teal matches HKeToll's brand colour so
 // the toll pills read as "the same thing you see on the road signs".
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum Brand {
+    static let appDisplayName = "香港有格"
+
     static let teal = Color(red: 0x18 / 255, green: 0xAD / 255, blue: 0x8E / 255)
     static let tealDark = Color(red: 0x0F / 255, green: 0x8A / 255, blue: 0x70 / 255)
     static let amber = Color(red: 0xFF / 255, green: 0xB0 / 255, blue: 0x20 / 255)
@@ -28,6 +33,76 @@ enum Brand {
     static let sunBottom = Color(red: 0xFF / 255, green: 0xF3 / 255, blue: 0xCF / 255)
     static let sunDisc = Color(red: 0xF5 / 255, green: 0xA4 / 255, blue: 0x1E / 255)
     static let meterAmber = Color(red: 0xE5 / 255, green: 0x8A / 255, blue: 0x19 / 255)
+
+    // Phase A 香港有格 KMB pink station-board palette.
+    static let stationPink = Color(red: 0xFD / 255, green: 0xEC / 255, blue: 0xEF / 255)
+    static let stationPinkSoft = Color(red: 0xFA / 255, green: 0xDC / 255, blue: 0xE3 / 255)
+    static let stationPinkPill = Color(red: 0xF7 / 255, green: 0xCF / 255, blue: 0xDA / 255)
+    static let stationPinkBorder = Color(red: 0xD8 / 255, green: 0x6E / 255, blue: 0x84 / 255)
+    static let kmbRed = Color(red: 0xC8 / 255, green: 0x20 / 255, blue: 0x26 / 255)
+
+    // MARK: Typography (YauGak static fonts in Shared/BrandFonts with safe fallback)
+
+    enum BrandFontFace: String {
+        case displayHeavy = "YauGakDisplay-Heavy"           // 900
+        case displayExtraBold = "YauGakDisplay-ExtraBold"   // 800
+        case textMedium = "YauGakText-Medium"               // 500
+        case textRegular = "YauGakText-Regular"             // 400
+
+        var fallbackWeight: Font.Weight {
+            switch self {
+            case .displayHeavy: return .heavy
+            case .displayExtraBold: return .bold
+            case .textMedium: return .medium
+            case .textRegular: return .regular
+            }
+        }
+
+        var fallbackDesign: Font.Design {
+            switch self {
+            case .displayHeavy, .displayExtraBold: return .rounded
+            case .textMedium, .textRegular: return .default
+            }
+        }
+    }
+
+    private static let availableFontNames: Set<String> = {
+        #if canImport(UIKit)
+        var names = Set<String>()
+        for family in UIFont.familyNames {
+            for font in UIFont.fontNames(forFamilyName: family) {
+                names.insert(font)
+            }
+        }
+        return names
+        #else
+        return []
+        #endif
+    }()
+
+    static func font(_ face: BrandFontFace, size: CGFloat,
+                     relativeTo textStyle: Font.TextStyle = .body) -> Font {
+        if availableFontNames.contains(face.rawValue) {
+            return .custom(face.rawValue, size: size, relativeTo: textStyle)
+        }
+        return .system(size: size, weight: face.fallbackWeight, design: face.fallbackDesign)
+    }
+
+    static func displayHeavy(_ size: CGFloat, relativeTo: Font.TextStyle = .title2) -> Font {
+        font(.displayHeavy, size: size, relativeTo: relativeTo)
+    }
+
+    static func displayExtraBold(_ size: CGFloat, relativeTo: Font.TextStyle = .headline) -> Font {
+        font(.displayExtraBold, size: size, relativeTo: relativeTo)
+    }
+
+    static func textMedium(_ size: CGFloat, relativeTo: Font.TextStyle = .body) -> Font {
+        font(.textMedium, size: size, relativeTo: relativeTo)
+    }
+
+    static func textRegular(_ size: CGFloat, relativeTo: Font.TextStyle = .caption) -> Font {
+        font(.textRegular, size: size, relativeTo: relativeTo)
+    }
 
     /// TD COLOUR_ID → SwiftUI colour (1 red, 2 amber, 3 green).
     static func journeyColour(_ id: UInt8) -> Color {

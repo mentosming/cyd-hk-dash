@@ -163,15 +163,15 @@ final class CityDataStore: ObservableObject {
                 let due = force || -(transitLast[k] ?? .distantPast).timeIntervalSinceNow > 60
                 guard due else { continue }
                 transitLoadAttempted.insert(k)
-                if let etas = await transitSvc.fetchAndCache(params: line.params) {
+                if let etas = await transitSvc.fetchAndCache(params: line.params, stopSeq: line.stopSeq) {
                     let now = Date()
                     transitETAs[k] = etas
-                    transitFetchedAt[k] = now
+                    transitFetchedAt[k] = etas.dataTimestamp ?? now
                     transitFallbackCache.remove(k)
                     transitLast[k] = now
                 } else if let cached = TransitService.cachedETAs(params: line.params) {
                     transitETAs[k] = cached.etas
-                    transitFetchedAt[k] = cached.at
+                    transitFetchedAt[k] = cached.etas.dataTimestamp ?? cached.at
                     transitFallbackCache.insert(k)
                 }
             }
