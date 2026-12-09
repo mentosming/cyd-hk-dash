@@ -142,6 +142,8 @@ data class BusMapUiState(
     val pinnedFeedbackMessage: String? = null,
     val focusedTargetKey: String? = null,
     val focusedStopSequence: Int? = null,
+    /** Bumped when Today or a KMB notification opens the map, so the tab returns to 九巴. */
+    val kmbExternalFocusRevision: Long = 0,
 ) {
     val nearbyStops: List<NearbyKmbStop>
         get() = HkGeo.findNearbyStops(
@@ -407,6 +409,14 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
     val uiState: StateFlow<TodayUiState> = _uiState.asStateFlow()
+    private var appliedKmbExternalFocusRevision = 0L
+
+    /** Consume a map focus only once, including when the user leaves and reopens the tab. */
+    fun consumeKmbExternalFocus(revision: Long): Boolean {
+        if (revision <= appliedKmbExternalFocusRevision) return false
+        appliedKmbExternalFocusRevision = revision
+        return true
+    }
 
     private val initialPersistenceLoaded = CompletableDeferred<PersistedKmbState>()
 
@@ -906,7 +916,10 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 activeDestination = AppDestination.MAP,
-                busMap = it.busMap.copy(pinnedFeedbackMessage = null),
+                busMap = it.busMap.copy(
+                    pinnedFeedbackMessage = null,
+                    kmbExternalFocusRevision = it.busMap.kmbExternalFocusRevision + 1,
+                ),
             )
         }
 
@@ -980,6 +993,7 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                 ).copy(
                     focusedTargetKey = targetKey,
                     focusedStopSequence = normalizedSeq,
+                    kmbExternalFocusRevision = current.busMap.kmbExternalFocusRevision + 1,
                 )
             )
         }
