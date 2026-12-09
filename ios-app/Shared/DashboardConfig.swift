@@ -425,8 +425,9 @@ struct DashboardConfig: Codable, Equatable {
     }
 
     /// True if any transit card on Today already tracks this KMB stop+route+dir+serviceType(+seq).
-    /// When `isUniqueAtStop` is true (non-circular / single visit at this stop), also matches a
-    /// uniquely saved card for the same stop+route+dir+serviceType whose `stopSeq` was renumbered.
+    /// `isUniqueAtStop` MUST ONLY be `true` when official `TransitCatalog.kmbRouteStops(route:dir:serviceType:)`
+    /// proved exact single-visit membership for this `stopId` and branch (never inferred from a single
+    /// ETA or board row). Legacy no-sequence cards still match via `matchesKMBChoice`.
     func containsKMBChoice(stopId: String, route: String, dir: String,
                            serviceType: String, seq: Int? = nil,
                            isUniqueAtStop: Bool = false) -> Bool {
@@ -439,6 +440,29 @@ struct DashboardConfig: Codable, Equatable {
             return true
         }
         guard isUniqueAtStop else { return false }
+        var matchCount = 0
+        for card in cards where card.kind == .transit {
+            for line in card.transitLines where line.matchesKMBStopRoute(
+                stopId: stopId, route: route, dir: dir, serviceType: serviceType
+            ) {
+                matchCount += 1
+            }
+        }
+        return matchCount == 1
+    }
+
+    /// True when no exact sequence match exists, but Today has a single saved KMB line for
+    /// this same `(stopId, route, dir, serviceType)` with a different `stopSeq`. Callers use
+    /// this to trigger on-demand canonical `/route-stop/` verification only for candidate
+    /// migration targets instead of prefetching every route on a stop board blindly.
+    func hasRenumberingCandidate(stopId: String, route: String, dir: String,
+                                 serviceType: String, seq: Int?) -> Bool {
+        guard let seq, seq > 0 else { return false }
+        if containsKMBChoice(stopId: stopId, route: route, dir: dir,
+                             serviceType: serviceType, seq: seq,
+                             isUniqueAtStop: false) {
+            return false
+        }
         var matchCount = 0
         for card in cards where card.kind == .transit {
             for line in card.transitLines where line.matchesKMBStopRoute(
