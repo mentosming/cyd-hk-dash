@@ -57,9 +57,15 @@ final class BusAlertManager: ObservableObject {
     private let defaults: UserDefaults
     private let tokenTimeoutNanoseconds: UInt64
 
+    private struct RegistrationKey: Equatable {
+        let installId: String
+        let tokenHex: String
+    }
+
     private var apnsTokenHex: String?
     private var lastRegisteredTokenHex: String?
     private var lastRegisteredInstallId: String?
+    private var inFlightRegistration: (id: UUID, key: RegistrationKey, task: Task<Void, Error>)?
     private var tokenWaiters: [UUID: CheckedContinuation<Result<String, Error>, Never>] = [:]
 
     private var storeEpoch: UInt64 = 0
@@ -201,15 +207,23 @@ final class BusAlertManager: ObservableObject {
             waiter.resume(returning: .success(normalized))
         }
 
-        // If installation credentials already exist and token rotated, sync silently.
-        if changed, let client = apiClient, let creds = credentialStore.loadExisting() {
+        // If installation credentials already exist and token rotated, sync silently unless a resumed arm owns registration.
+        if changed, waiters.isEmpty, let client = apiClient, let creds = credentialStore.loadExisting() {
+            let startEpoch = storeEpoch
             Task { [weak self] in
                 guard let self else { return }
                 do {
-                    try await client.registerInstallation(credentials: creds, apnsTokenHex: normalized)
-                    self.lastRegisteredTokenHex = normalized
-                    self.lastRegisteredInstallId = creds.installId
+                    try await self.registerInstallationIfNeeded(
+                        installId: creds.installId,
+                        tokenHex: normalized
+                    ) {
+                        try await client.registerInstallation(credentials: creds, apnsTokenHex: normalized)
+                    }
                 } catch BusAlertAPIError.invalidCredentials {
+                    guard self.storeEpoch == startEpoch,
+                          self.credentialStore.loadExisting()?.installId == creds.installId else {
+                        return
+                    }
                     self.handleLostCredentials(clearKeychain: true)
                 } catch {
                     // Token will be re-synced on next arm attempt.
@@ -289,37 +303,42 @@ final class BusAlertManager: ObservableObject {
         }
 
         // 4. Register installation (and rotate token if changed).
-        if lastRegisteredTokenHex != tokenHex || lastRegisteredInstallId != creds.installId {
+        do {
+            let initialCreds = creds
+            try await registerInstallationIfNeeded(
+                installId: initialCreds.installId,
+                tokenHex: tokenHex
+            ) {
+                try await client.registerInstallation(credentials: initialCreds, apnsTokenHex: tokenHex)
+            }
+        } catch BusAlertAPIError.invalidCredentials {
+            // Server rejected this installId/secret pair -> rotate cleanly once.
+            clearLocalAlerts()
+            guard let rotated = credentialStore.rotate() else {
+                lastErrorByTargetKey[key] = BusAlertAPIError.invalidCredentials.userMessage
+                return
+            }
+            creds = rotated
             do {
-                try await client.registerInstallation(credentials: creds, apnsTokenHex: tokenHex)
-                lastRegisteredTokenHex = tokenHex
-                lastRegisteredInstallId = creds.installId
-            } catch BusAlertAPIError.invalidCredentials {
-                // Server rejected this installId/secret pair -> rotate cleanly once.
-                clearLocalAlerts()
-                guard let rotated = credentialStore.rotate() else {
-                    lastErrorByTargetKey[key] = BusAlertAPIError.invalidCredentials.userMessage
-                    return
+                try await registerInstallationIfNeeded(
+                    installId: rotated.installId,
+                    tokenHex: tokenHex
+                ) {
+                    try await client.registerInstallation(credentials: rotated, apnsTokenHex: tokenHex)
                 }
-                creds = rotated
-                do {
-                    try await client.registerInstallation(credentials: creds, apnsTokenHex: tokenHex)
-                    lastRegisteredTokenHex = tokenHex
-                    lastRegisteredInstallId = creds.installId
-                } catch let retryErr as BusAlertAPIError {
-                    lastErrorByTargetKey[key] = retryErr.userMessage
-                    return
-                } catch {
-                    lastErrorByTargetKey[key] = BusAlertAPIError.transportError(error.localizedDescription).userMessage
-                    return
-                }
-            } catch let err as BusAlertAPIError {
-                lastErrorByTargetKey[key] = err.userMessage
+            } catch let retryErr as BusAlertAPIError {
+                lastErrorByTargetKey[key] = retryErr.userMessage
                 return
             } catch {
                 lastErrorByTargetKey[key] = BusAlertAPIError.transportError(error.localizedDescription).userMessage
                 return
             }
+        } catch let err as BusAlertAPIError {
+            lastErrorByTargetKey[key] = err.userMessage
+            return
+        } catch {
+            lastErrorByTargetKey[key] = BusAlertAPIError.transportError(error.localizedDescription).userMessage
+            return
         }
 
         // 5. Reconcile any unresolved pending attempt before generating a new alertId or changing lead,
@@ -566,6 +585,47 @@ final class BusAlertManager: ObservableObject {
     }
 
     // MARK: - Private Helpers
+
+    private func registerInstallationIfNeeded(
+        installId: String,
+        tokenHex: String,
+        perform: @escaping @MainActor () async throws -> Void
+    ) async throws {
+        let key = RegistrationKey(installId: installId, tokenHex: tokenHex)
+
+        while true {
+            if lastRegisteredInstallId == installId && lastRegisteredTokenHex == tokenHex {
+                return
+            }
+            if let pending = inFlightRegistration {
+                if pending.key == key {
+                    try await pending.task.value
+                    return
+                }
+                _ = try? await pending.task.value
+                continue
+            }
+            break
+        }
+
+        let taskId = UUID()
+        let task = Task<Void, Error> { @MainActor [weak self] in
+            defer {
+                if let self, self.inFlightRegistration?.id == taskId {
+                    self.inFlightRegistration = nil
+                }
+            }
+            try await perform()
+            if let self,
+               self.apnsTokenHex == tokenHex,
+               self.credentialStore.loadExisting()?.installId == installId {
+                self.lastRegisteredTokenHex = tokenHex
+                self.lastRegisteredInstallId = installId
+            }
+        }
+        inFlightRegistration = (id: taskId, key: key, task: task)
+        try await task.value
+    }
 
     private func bumpRevision(for key: String) {
         targetRevision[key] = (targetRevision[key] ?? 0) &+ 1
