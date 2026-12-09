@@ -436,4 +436,51 @@ final class DashboardConfigTests: XCTestCase {
             XCTFail("Expected distinct card for different KMB stop sequence")
         }
     }
+
+    func testUpsertKMBTransitCardUpdatesUniqueRenamedAndRenumberedStopPreservingUUID() throws {
+        var cfg = DashboardConfig(cards: [])
+        let added = cfg.upsertKMBTransitCard(
+            stopId: "STOP_UNIQ", stopName: "舊站名",
+            route: "1A", dir: "O", serviceType: "1", destTc: "中秀茂坪", seq: 12,
+            isUniqueAtStop: true)
+        guard case .added(let origID) = added else {
+            return XCTFail("Expected initial card to be added")
+        }
+        let origFavoriteKey = cfg.cards[0].favoriteKey
+
+        // Unique stop is later renumbered (12 -> 15) and renamed -> containsKMBChoice recognizes it
+        // and upsert updates the existing card in place while preserving UUID and favoriteKey.
+        XCTAssertTrue(cfg.containsKMBChoice(
+            stopId: "STOP_UNIQ", route: "1A", dir: "O", serviceType: "1", seq: 15,
+            isUniqueAtStop: true))
+
+        let updated = cfg.upsertKMBTransitCard(
+            stopId: "STOP_UNIQ", stopName: "新站名",
+            route: "1A", dir: "O", serviceType: "1", destTc: "秀茂坪總站", seq: 15,
+            isUniqueAtStop: true)
+        XCTAssertEqual(updated, .updatedExisting(origID))
+        XCTAssertEqual(cfg.cards.count, 1)
+        XCTAssertEqual(cfg.cards[0].id, origID)
+        XCTAssertEqual(cfg.cards[0].favoriteKey, origFavoriteKey)
+        XCTAssertEqual(cfg.cards[0].label, "1A往秀茂坪總站")
+        XCTAssertEqual(cfg.cards[0].transitLines.first?.stopName, "新站名")
+        XCTAssertEqual(cfg.cards[0].transitLines.first?.destName, "秀茂坪總站")
+        XCTAssertEqual(cfg.cards[0].transitLines.first?.stopSeq, 15)
+
+        // When two circular visits already exist for the same stop+route+dir+serviceType,
+        // even isUniqueAtStop: true must never ambiguously overwrite either visit.
+        var circularCfg = DashboardConfig(cards: [])
+        circularCfg.upsertKMBTransitCard(
+            stopId: "STOP_CIRC", stopName: "循環站",
+            route: "2A", dir: "O", serviceType: "1", destTc: "美孚", seq: 3,
+            isUniqueAtStop: false)
+        circularCfg.upsertKMBTransitCard(
+            stopId: "STOP_CIRC", stopName: "循環站",
+            route: "2A", dir: "O", serviceType: "1", destTc: "樂華", seq: 24,
+            isUniqueAtStop: false)
+        XCTAssertEqual(circularCfg.cards.count, 2)
+        XCTAssertFalse(circularCfg.containsKMBChoice(
+            stopId: "STOP_CIRC", route: "2A", dir: "O", serviceType: "1", seq: 10,
+            isUniqueAtStop: true))
+    }
 }

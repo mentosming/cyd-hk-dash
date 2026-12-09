@@ -2,7 +2,16 @@
 import SwiftUI
 
 struct MapHubScreen: View {
+    @EnvironmentObject var coordinator: DashCoordinator
     @EnvironmentObject var router: Router
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    // Regular size classes on iPadOS place the native floating TabView bar at the top;
+    // reserve a compact header inset so the mode selector clears it without affecting iPhone.
+    private var topTabBarInset: CGFloat {
+        (horizontalSizeClass == .regular && verticalSizeClass == .regular) ? 48 : 0
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -12,7 +21,7 @@ struct MapHubScreen: View {
                 case .parking:
                     MeterMapScreen()
                 case .bus:
-                    BusMapScreen()
+                    BusMapScreen(stopStore: coordinator.kmbStopStore)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -51,7 +60,8 @@ struct MapHubScreen: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.top, 8 + topTabBarInset)
+        .padding(.bottom, 8)
         .background(Brand.ivory)
         .overlay(alignment: .bottom) {
             Divider().overlay(Brand.inkBorder.opacity(0.18))
