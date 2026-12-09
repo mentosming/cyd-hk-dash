@@ -189,6 +189,10 @@ actor OperatorBusDirectory {
         try Self.citybusFamilyArrivals(data: data, stop: stop, company: company, now: now)
     }
 
+    func arrivals(fromKMB data: Data, stop: OperatorBusStop, now: Date) throws -> [OperatorBusArrival] {
+        try Self.kmbArrivals(data: data, stop: stop, now: now)
+    }
+
     func arrival(fromMTR data: Data, route: String, stop: OperatorBusStop, now: Date, fetchedAt: Date) -> OperatorBusArrival {
         Self.mtrRouteCard(data: data, route: route, stop: stop, now: now, fetchedAt: fetchedAt)
     }
@@ -398,10 +402,10 @@ private extension OperatorBusDirectory {
         let rows = try JSONDecoder().decode(KMBEnvelope.self, from: data).data
         var dates: [String: [Date]] = [:]
         var remarks: [String: [String]] = [:]
-        let visitsByKey = Dictionary(grouping: stop.visits, by: { kmbKey($0) })
+        let visitKeys = Set(stop.visits.map(kmbKey))
         for row in rows {
             let key = "\(row.route)|\(row.dir.uppercased())|\(row.serviceType)|\(row.seq)"
-            guard visitsByKey[key] != nil else { continue }
+            guard visitKeys.contains(key) else { continue }
             if let date = HongKongClock.date(fromISO8601: row.eta), date >= now {
                 dates[key, default: []].append(date)
             }
@@ -635,10 +639,10 @@ private extension OperatorBusDirectory {
         let rows = try JSONDecoder().decode(GMBEnvelope.self, from: data).data
         var dates: [String: [Date]] = [:]
         var remarks: [String: [String]] = [:]
-        let visitsByKey = Dictionary(grouping: stop.visits, by: { gmbKey($0) })
+        let visitKeys = Set(stop.visits.compactMap(gmbKey))
         for row in rows where row.enabled {
             let key = "\(row.routeID)|\(row.routeSeq)|\(row.stopSeq)"
-            guard visitsByKey[key] != nil else { continue }
+            guard visitKeys.contains(key) else { continue }
             for item in row.eta {
                 if let date = HongKongClock.date(fromISO8601: item.timestamp), date >= now {
                     dates[key, default: []].append(date)
@@ -650,14 +654,15 @@ private extension OperatorBusDirectory {
         return cards(for: stop, dates: dates, remarks: remarks, key: gmbKey)
     }
 
-    static func gmbKey(_ visit: OperatorBusVisit) -> String {
+    static func gmbKey(_ visit: OperatorBusVisit) -> String? {
+        guard let routeID = visit.routeID, !routeID.isEmpty else { return nil }
         let seq: String
         switch visit.direction.uppercased() {
         case "O": seq = "1"
         case "I": seq = "2"
-        default: seq = ""
+        default: return nil
         }
-        return "\(visit.routeID ?? "")|\(seq)|\(visit.sequence)"
+        return "\(routeID)|\(seq)|\(visit.sequence)"
     }
 }
 
@@ -807,11 +812,13 @@ private extension OperatorBusDirectory {
         for stop: OperatorBusStop,
         dates: [String: [Date]],
         remarks: [String: [String]],
-        key: (OperatorBusVisit) -> String
+        key: (OperatorBusVisit) -> String?
     ) -> [OperatorBusArrival] {
-        stop.visits.map { visit in
-            let bucket = key(visit)
-            return arrival(visit, dates: dates[bucket] ?? [], remarks: remarks[bucket] ?? [])
+        var shown = Set<String>()
+        return stop.visits.compactMap { visit in
+            guard let bucket = key(visit) else { return arrival(visit, dates: [], remarks: []) }
+            guard shown.insert(bucket).inserted else { return nil }
+            return arrival(visit, dates: Array(Set(dates[bucket] ?? [])), remarks: remarks[bucket] ?? [])
         }
     }
 

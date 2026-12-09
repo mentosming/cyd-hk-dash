@@ -4,6 +4,25 @@ import XCTest
 final class OperatorBusDirectoryTests: XCTestCase {
     private let directory = OperatorBusDirectory()
 
+    func testLongWinDuplicateCatalogueAliasesShowOneCardPerVisit() async throws {
+        let visits = ["alias-a", "alias-b"].map { id in
+            OperatorBusVisit(id: id, route: "A41", direction: "O", serviceType: "1", sequence: 4,
+                             destination: "機場", routeID: nil)
+        } + [OperatorBusVisit(id: "return", route: "A41", direction: "I", serviceType: "1", sequence: 4,
+                              destination: "石門", routeID: nil)]
+        let stop = OperatorBusStop(providerID: "pole", nameZh: "青沙公路轉車站", nameEn: "",
+                                   latitude: 22.3, longitude: 114.1, op: .lwb, visits: visits)
+        let event = """
+        {"co":"KMB","route":"A41","dir":"O","service_type":1,"seq":4,
+         "eta":"2026-12-09T17:30:00+08:00","rmk_tc":"原定班次"}
+        """
+        let data = Data("{\"data\":[\(event),\(event)]}".utf8)
+        let now = ISO8601DateFormatter().date(from: "2026-12-09T17:00:00+08:00")!
+        let cards = try await directory.arrivals(fromKMB: data, stop: stop, now: now)
+        XCTAssertEqual(cards.map(\.destination), ["機場", "石門"])
+        XCTAssertEqual(cards.map { $0.eta.count }, [1, 0])
+    }
+
     func testVisitIDsUseCatalogueKey() async throws {
         let data = """
         {"routeList":{
