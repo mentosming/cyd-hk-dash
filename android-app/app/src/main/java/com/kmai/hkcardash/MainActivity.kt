@@ -295,6 +295,7 @@ private fun DestinationContent(
             onPermissionResult = viewModel::onAlertNotificationPermissionResult,
             onConfirmArm = viewModel::confirmArmAlert,
             onCancelAlert = viewModel::cancelCurrentAlert,
+            onRecheckStatus = viewModel::recheckCurrentAlertStatus,
         )
     }
 }

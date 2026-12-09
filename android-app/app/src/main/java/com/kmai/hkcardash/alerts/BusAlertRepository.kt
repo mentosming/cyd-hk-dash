@@ -72,11 +72,10 @@ class BusAlertRepository(
         if (pendingAttempts.isNotEmpty()) return@withLock true
         _alertsByTargetKey.value.values.any { record ->
             record.state == BusAlertState.SENDING &&
-                shouldPollSendingRecord(
+                hasRemainingAutoSendingReconcileWork(
                     record = record,
                     tracker = sendingTrackers[record.id],
                     nowEpochMillis = now,
-                    force = true,
                 )
         }
     }
@@ -567,13 +566,16 @@ class BusAlertRepository(
             }
         }
 
-        val isPastExpiry = now >= local.expiresAtEpochMillis
         return when (val response = client.getAlert(credentials, local.id)) {
             is BusAlertsApiResult.Success -> {
                 val serverRecord = response.value
                 persistAlertLocked(serverRecord)
                 if (serverRecord.state == BusAlertState.SENDING) {
-                    recordSendingPollAttempt(local.id, now, isPastExpiry)
+                    recordSendingPollAttempt(
+                        alertId = local.id,
+                        nowEpochMillis = now,
+                        markCheckedAfterExpiry = now >= serverRecord.expiresAtEpochMillis,
+                    )
                 } else {
                     sendingTrackers.remove(local.id)
                     if (serverRecord.state.isTerminal) {
@@ -599,25 +601,37 @@ class BusAlertRepository(
             is BusAlertsApiResult.AuthError -> {
                 clearRegisteredTokenLocked()
                 if (local.state == BusAlertState.SENDING) {
-                    recordSendingPollAttempt(local.id, now, isPastExpiry)
+                    recordSendingPollAttempt(
+                        alertId = local.id,
+                        nowEpochMillis = now,
+                        markCheckedAfterExpiry = false,
+                    )
                 }
                 local
             }
             else -> {
                 if (local.state == BusAlertState.SENDING) {
-                    recordSendingPollAttempt(local.id, now, isPastExpiry)
+                    recordSendingPollAttempt(
+                        alertId = local.id,
+                        nowEpochMillis = now,
+                        markCheckedAfterExpiry = false,
+                    )
                 }
                 local
             }
         }
     }
 
-    private fun recordSendingPollAttempt(alertId: String, nowEpochMillis: Long, isPastExpiry: Boolean) {
+    private fun recordSendingPollAttempt(
+        alertId: String,
+        nowEpochMillis: Long,
+        markCheckedAfterExpiry: Boolean,
+    ) {
         val prev = sendingTrackers[alertId]
         sendingTrackers[alertId] = SendingReconcileTracker(
             attempts = (prev?.attempts ?: 0) + 1,
             lastAttemptEpochMillis = nowEpochMillis,
-            checkedAfterExpiry = isPastExpiry || (prev?.checkedAfterExpiry == true),
+            checkedAfterExpiry = markCheckedAfterExpiry || (prev?.checkedAfterExpiry == true),
         )
     }
 
@@ -790,6 +804,19 @@ class BusAlertRepository(
         const val MIN_SENDING_RECONCILE_INTERVAL_MS = 15_000L
         const val SENDING_RECONCILE_EXPIRY_GRACE_MS = 5 * 60_000L
 
+        internal fun hasRemainingAutoSendingReconcileWork(
+            record: BusAlertRecord,
+            tracker: SendingReconcileTracker?,
+            nowEpochMillis: Long,
+        ): Boolean {
+            if (record.state != BusAlertState.SENDING) return false
+            val attempts = tracker?.attempts ?: 0
+            if (attempts >= MAX_SENDING_RECONCILE_ATTEMPTS) return false
+            val pastGrace = nowEpochMillis >= record.expiresAtEpochMillis + SENDING_RECONCILE_EXPIRY_GRACE_MS
+            if (pastGrace && tracker?.checkedAfterExpiry == true) return false
+            return true
+        }
+
         internal fun shouldPollSendingRecord(
             record: BusAlertRecord,
             tracker: SendingReconcileTracker?,
@@ -797,14 +824,15 @@ class BusAlertRepository(
             force: Boolean,
         ): Boolean {
             if (record.state != BusAlertState.SENDING) return false
-            val attempts = tracker?.attempts ?: 0
-            if (attempts >= MAX_SENDING_RECONCILE_ATTEMPTS) return false
-            val pastGrace = nowEpochMillis >= record.expiresAtEpochMillis + SENDING_RECONCILE_EXPIRY_GRACE_MS
-            if (pastGrace && tracker?.checkedAfterExpiry == true) return false
-            if (!force && tracker != null && nowEpochMillis - tracker.lastAttemptEpochMillis < MIN_SENDING_RECONCILE_INTERVAL_MS) {
+            if (tracker != null && nowEpochMillis - tracker.lastAttemptEpochMillis < MIN_SENDING_RECONCILE_INTERVAL_MS) {
                 return false
             }
-            return true
+            if (force) return true
+            return hasRemainingAutoSendingReconcileWork(
+                record = record,
+                tracker = tracker,
+                nowEpochMillis = nowEpochMillis,
+            )
         }
     }
 }

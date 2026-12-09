@@ -337,6 +337,146 @@ class BusAlertRepositoryTest {
     }
 
     @Test
+    fun manualSendingRecheckAfterAutoCapRecoversTerminalAndEnforcesRateGuard() = runTest {
+        val alertId = "11111111-2222-4333-8444-555555555555"
+        val storage = InMemoryBusAlertStorage()
+        val sendingRecord = BusAlertRecord(
+            id = alertId,
+            state = BusAlertState.SENDING,
+            expiresAtIso = "2026-12-09T01:30:00Z",
+            expiresAtEpochMillis = Instant.parse("2026-12-09T01:30:00Z").toEpochMilli(),
+            stopId = "B3E60EE895DBBF06",
+            route = "1A",
+            direction = "O",
+            serviceType = 1,
+            stopSequence = 4,
+            leadMinutes = 5,
+        )
+        storage.alerts = mapOf(sendingRecord.targetKey to sendingRecord)
+
+        var serverState = "sending"
+        var getCalls = 0
+        val transport = object : BusAlertsHttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                bearerSecret: String,
+                jsonBody: String?,
+            ): BusAlertsHttpResponse {
+                getCalls++
+                return BusAlertsHttpResponse(200, alertJson(alertId, serverState, 5, "2026-12-09T01:30:00Z"))
+            }
+        }
+        val clock = MutableClock(Instant.parse("2026-12-09T01:25:00Z"))
+        val repo = BusAlertRepository(
+            config = configured,
+            storage = storage,
+            tokenProvider = StubTokenProvider("fcm-token-1"),
+            apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+            clock = clock,
+        )
+
+        repeat(BusAlertRepository.MAX_SENDING_RECONCILE_ATTEMPTS) {
+            clock.currentInstant = clock.currentInstant.plusSeconds(20)
+            repo.reconcileForegroundAlerts(forceSendingPoll = false)
+        }
+        assertEquals(BusAlertRepository.MAX_SENDING_RECONCILE_ATTEMPTS, getCalls)
+        assertFalse(repo.hasPendingForegroundReconcileWork())
+        assertEquals(BusAlertState.SENDING, repo.currentRecordFor(sendingRecord.targetKey)?.state)
+
+        // Server reaches terminal state, but immediate manual recheck within 15s is rate-guarded.
+        serverState = "sent"
+        clock.currentInstant = clock.currentInstant.plusSeconds(5)
+        val rateGuarded = repo.reconcileAlert(sendingRecord.targetKey)
+        assertEquals(BusAlertRepository.MAX_SENDING_RECONCILE_ATTEMPTS, getCalls)
+        assertEquals(BusAlertState.SENDING, rateGuarded?.state)
+
+        // Automatic poll after 15s still stays stopped at cap.
+        clock.currentInstant = clock.currentInstant.plusSeconds(10)
+        repo.reconcileForegroundAlerts(forceSendingPoll = false)
+        assertEquals(BusAlertRepository.MAX_SENDING_RECONCILE_ATTEMPTS, getCalls)
+
+        // Manual recheck after >= 15s bypasses automatic cap and reads terminal state from server.
+        val recovered = repo.reconcileAlert(sendingRecord.targetKey)
+        assertEquals(BusAlertRepository.MAX_SENDING_RECONCILE_ATTEMPTS + 1, getCalls)
+        assertEquals(BusAlertState.SENT, recovered?.state)
+        assertEquals(BusAlertState.SENT, repo.currentRecordFor(sendingRecord.targetKey)?.state)
+    }
+
+    @Test
+    fun afterExpiryFailureDoesNotMarkCheckedAndManualRecheckRecoversAfterDefinitiveSending() = runTest {
+        val alertId = "11111111-2222-4333-8444-555555555555"
+        val storage = InMemoryBusAlertStorage()
+        val sendingRecord = BusAlertRecord(
+            id = alertId,
+            state = BusAlertState.SENDING,
+            expiresAtIso = "2026-12-09T01:30:00Z",
+            expiresAtEpochMillis = Instant.parse("2026-12-09T01:30:00Z").toEpochMilli(),
+            stopId = "B3E60EE895DBBF06",
+            route = "1A",
+            direction = "O",
+            serviceType = 1,
+            stopSequence = 4,
+            leadMinutes = 5,
+        )
+        storage.alerts = mapOf(sendingRecord.targetKey to sendingRecord)
+
+        var responseMode = "503"
+        var getCalls = 0
+        val transport = object : BusAlertsHttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                bearerSecret: String,
+                jsonBody: String?,
+            ): BusAlertsHttpResponse {
+                getCalls++
+                return when (responseMode) {
+                    "503" -> BusAlertsHttpResponse(503, """{"error":"upstream_unavailable"}""")
+                    "sending" -> BusAlertsHttpResponse(200, alertJson(alertId, "sending", 5, "2026-12-09T01:30:00Z"))
+                    else -> BusAlertsHttpResponse(200, alertJson(alertId, "expired", 5, "2026-12-09T01:30:00Z"))
+                }
+            }
+        }
+        // Start past expiresAt + 5m grace.
+        val clock = MutableClock(Instant.parse("2026-12-09T01:36:00Z"))
+        val repo = BusAlertRepository(
+            config = configured,
+            storage = storage,
+            tokenProvider = StubTokenProvider("fcm-token-1"),
+            apiClient = BusAlertsApiClient(configured.normalizedBaseUrl!!, transport),
+            clock = clock,
+        )
+
+        // 503 failure past expiry must NOT mark checkedAfterExpiry.
+        repo.reconcileForegroundAlerts(forceSendingPoll = false)
+        assertEquals(1, getCalls)
+        assertTrue(repo.hasPendingForegroundReconcileWork())
+        assertEquals(BusAlertState.SENDING, repo.currentRecordFor(sendingRecord.targetKey)?.state)
+
+        // Definitive 200 SENDING past expiry stops automatic polling.
+        responseMode = "sending"
+        clock.currentInstant = clock.currentInstant.plusSeconds(20)
+        repo.reconcileForegroundAlerts(forceSendingPoll = false)
+        assertEquals(2, getCalls)
+        assertFalse(repo.hasPendingForegroundReconcileWork())
+
+        // Manual recheck within 15s is rate-guarded.
+        responseMode = "expired"
+        clock.currentInstant = clock.currentInstant.plusSeconds(5)
+        repo.reconcileAlert(sendingRecord.targetKey)
+        assertEquals(2, getCalls)
+        assertEquals(BusAlertState.SENDING, repo.currentRecordFor(sendingRecord.targetKey)?.state)
+
+        // Manual recheck after >= 15s bypasses checkedAfterExpiry and recovers terminal state.
+        clock.currentInstant = clock.currentInstant.plusSeconds(10)
+        val recovered = repo.reconcileAlert(sendingRecord.targetKey)
+        assertEquals(3, getCalls)
+        assertEquals(BusAlertState.EXPIRED, recovered?.state)
+        assertEquals(BusAlertState.EXPIRED, repo.currentRecordFor(sendingRecord.targetKey)?.state)
+    }
+
+    @Test
     fun pushNeverOverwritesPreviouslyCancelledState() = runTest {
         val alertId = "11111111-2222-4333-8444-555555555555"
         val transport = object : BusAlertsHttpTransport {

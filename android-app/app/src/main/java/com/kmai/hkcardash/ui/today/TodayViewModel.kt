@@ -483,7 +483,7 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
             launch {
                 alertRepository.hydrate()
                 if (alertRepository.config.isFullyConfigured) {
-                    alertRepository.reconcileForegroundAlerts(forceSendingPoll = true)
+                    alertRepository.reconcileForegroundAlerts(forceSendingPoll = false)
                     while (alertRepository.hasPendingForegroundReconcileWork()) {
                         delay(ALERT_RECONCILE_POLL_INTERVAL_MS)
                         alertRepository.reconcileForegroundAlerts(forceSendingPoll = false)
@@ -1613,6 +1613,38 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissAlertSheet() {
         alertReconcileJob?.cancel()
         _uiState.update { it.copy(alertSheet = BusAlertSheetUiState()) }
+    }
+
+    fun recheckCurrentAlertStatus() {
+        val sheet = _uiState.value.alertSheet
+        val target = sheet.target ?: return
+        if (!alertRepository.config.isFullyConfigured) return
+        if (sheet.isLoadingStatus || sheet.isSubmitting || sheet.isCancelling) return
+
+        _uiState.update { current ->
+            if (current.alertSheet.target?.targetKey == target.targetKey) {
+                current.copy(
+                    alertSheet = current.alertSheet.copy(
+                        isLoadingStatus = true,
+                        errorMessage = null,
+                        infoMessage = null,
+                    )
+                )
+            } else {
+                current
+            }
+        }
+        alertReconcileJob?.cancel()
+        alertReconcileJob = viewModelScope.launch {
+            alertRepository.reconcileAlert(target.targetKey)
+            _uiState.update { current ->
+                if (current.alertSheet.target?.targetKey == target.targetKey) {
+                    current.copy(alertSheet = current.alertSheet.copy(isLoadingStatus = false))
+                } else {
+                    current
+                }
+            }
+        }
     }
 
     fun selectAlertLeadMinutes(leadMinutes: Int) {

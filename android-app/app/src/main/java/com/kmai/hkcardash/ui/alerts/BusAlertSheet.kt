@@ -218,6 +218,7 @@ fun BusAlertBottomSheet(
     onPermissionResult: (Boolean) -> Unit,
     onConfirmArm: () -> Unit,
     onCancelAlert: () -> Unit,
+    onRecheckStatus: () -> Unit = {},
 ) {
     val target = sheetState.target ?: return
     val context = LocalContext.current
@@ -584,22 +585,59 @@ fun BusAlertBottomSheet(
                     }
                 }
                 isSending -> {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.2.dp, HkPalette.DarkInk),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    ) {
-                        Text(
-                            text = "通知傳送中，關閉視窗",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            textAlign = TextAlign.Center,
-                            color = HkPalette.DarkInk,
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onRecheckStatus,
+                            enabled = config.isFullyConfigured && !isBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = HkPalette.TrafficBlue,
+                                contentColor = Color.White,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
+                        ) {
+                            if (sheetState.isLoadingStatus) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "正在重新檢查…",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 15.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            } else {
+                                Text(
+                                    text = "重新檢查",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 15.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.2.dp, HkPalette.DarkInk),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            Text(
+                                text = "通知傳送中，關閉視窗",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center,
+                                color = HkPalette.DarkInk,
+                            )
+                        }
                     }
                 }
                 else -> {
