@@ -236,6 +236,368 @@ final class M2ServicesTests: XCTestCase {
         XCTAssertEqual(roundTrip.at.timeIntervalSince1970, roundTripAt.timeIntervalSince1970, accuracy: 0.001)
     }
 
+    @MainActor
+    func testKMBStopParsePreservesSameNamePairsAndStringCoords() throws {
+        let json = """
+        {"type":"StopList","version":"1.0","data":[
+          {"stop":"STOP000000000001","name_tc":"旺角奶路臣街","name_en":"NELSON STREET MONG KOK","name_sc":"旺角奶路臣街","lat":"22.318611","long":"114.169444"},
+          {"stop":"STOP000000000002","name_tc":"旺角奶路臣街","name_en":"NELSON STREET MONG KOK","name_sc":"旺角奶路臣街","lat":"22.318950","long":"114.169120"},
+          {"stop":"BAD_COORD_STOP","name_tc":"無效座標站","name_en":"BAD","name_sc":"无效","lat":"not-a-num","long":"114.17"}
+        ]}
+        """.data(using: .utf8)!
+
+        let parsed = TransitCatalog.parseKMBStops(json)
+        XCTAssertEqual(parsed.count, 2)
+        XCTAssertEqual(Set(parsed.map(\.id)), ["STOP000000000001", "STOP000000000002"])
+        XCTAssertEqual(parsed[0].lat, 22.318611, accuracy: 0.000001)
+        XCTAssertEqual(parsed[0].long, 114.169444, accuracy: 0.000001)
+
+        let store = KMBStopStore()
+        store.apply(parsed)
+        XCTAssertEqual(store.sameNameCount(for: "旺角奶路臣街"), 2)
+        let hits = store.searchStops(query: "奶路臣街")
+        XCTAssertEqual(hits.count, 2)
+        XCTAssertNotEqual(hits[0].id, hits[1].id)
+    }
+
+    func testKMBStopBoardGroupsByBranchKeyWithoutInferringDirectionFromName() throws {
+        let now = ISO8601DateFormatter().date(from: "2026-07-17T13:00:00+08:00")!
+        let json = """
+        {"type":"StopETA","generated_timestamp":"2026-07-17T13:00:00+08:00","data":[
+          {"route":"1A","dir":"O","service_type":1,"seq":12,"dest_tc":"中秀茂坪","eta_seq":1,"eta":"2026-07-17T13:03:00+08:00","rmk_tc":"","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"route":"1A","dir":"I","service_type":1,"seq":8,"dest_tc":"尖沙咀碼頭","eta_seq":1,"eta":"2026-07-17T13:05:00+08:00","rmk_tc":"","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"route":"1A","dir":"O","service_type":2,"seq":12,"dest_tc":"秀茂坪(特別班)","eta_seq":1,"eta":"2026-07-17T13:09:00+08:00","rmk_tc":"","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"route":"2A","dir":"O","service_type":1,"seq":3,"dest_tc":"美孚","eta_seq":1,"eta":"2026-07-17T13:04:00+08:00","rmk_tc":"","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"route":"2A","dir":"O","service_type":1,"seq":24,"dest_tc":"樂華","eta_seq":1,"eta":"2026-07-17T13:11:00+08:00","rmk_tc":"","data_timestamp":"2026-07-17T12:59:50+08:00"}
+        ]}
+        """.data(using: .utf8)!
+
+        let board = try XCTUnwrap(TransitService.parseKMBStopBoard(json, stopId: "STOP_BI", now: now))
+        XCTAssertEqual(board.routes.count, 5)
+        let keys = Set(board.routes.map(\.branch))
+        XCTAssertTrue(keys.contains(KMBBranchKey(stopId: "STOP_BI", route: "1A", dir: "O", serviceType: "1", seq: 12)))
+        XCTAssertTrue(keys.contains(KMBBranchKey(stopId: "STOP_BI", route: "1A", dir: "I", serviceType: "1", seq: 8)))
+        XCTAssertTrue(keys.contains(KMBBranchKey(stopId: "STOP_BI", route: "1A", dir: "O", serviceType: "2", seq: 12)))
+        XCTAssertTrue(keys.contains(KMBBranchKey(stopId: "STOP_BI", route: "2A", dir: "O", serviceType: "1", seq: 3)))
+        XCTAssertTrue(keys.contains(KMBBranchKey(stopId: "STOP_BI", route: "2A", dir: "O", serviceType: "1", seq: 24)))
+    }
+
+    func testKMBStopBoardRejectsExpiredAndDistinguishesScheduledAndStale() throws {
+        let now = ISO8601DateFormatter().date(from: "2026-07-17T13:10:00+08:00")!
+        let staleSourceTs = "2026-07-17T13:02:00+08:00"  // 8 minutes old -> stale
+        let json = """
+        {"type":"StopETA","generated_timestamp":"\(staleSourceTs)","data":[
+          {"route":"1A","dir":"O","service_type":1,"seq":5,"dest_tc":"中秀茂坪","eta_seq":1,"eta":"2026-07-17T13:07:00+08:00","rmk_tc":"","data_timestamp":"\(staleSourceTs)"},
+          {"route":"1A","dir":"O","service_type":1,"seq":5,"dest_tc":"中秀茂坪","eta_seq":2,"eta":"2026-07-17T13:09:40+08:00","rmk_tc":"","data_timestamp":"\(staleSourceTs)"},
+          {"route":"1A","dir":"O","service_type":1,"seq":5,"dest_tc":"中秀茂坪","eta_seq":3,"eta":"2026-07-17T13:22:00+08:00","rmk_tc":"原定班次","rmk_en":"Scheduled Bus","data_timestamp":"\(staleSourceTs)"},
+          {"route":"6C","dir":"O","service_type":1,"seq":9,"dest_tc":"九龍城","eta_seq":1,"eta":"2026-07-17T13:05:00+08:00","rmk_tc":"","data_timestamp":"\(staleSourceTs)"},
+          {"route":"9","dir":"I","service_type":1,"seq":4,"dest_tc":"尖沙咀碼頭","eta_seq":1,"eta":null,"rmk_tc":"尾班車已過","data_timestamp":"\(staleSourceTs)"}
+        ]}
+        """.data(using: .utf8)!
+
+        let board = try XCTUnwrap(TransitService.parseKMBStopBoard(json, stopId: "STOP_X", now: now))
+        let r1A = try XCTUnwrap(board.routes.first { $0.branch.route == "1A" })
+        // Expired 13:07 (-180s) must be rejected; -20s is arriving; 13:22 is scheduled.
+        XCTAssertEqual(r1A.etas.count, 2)
+        XCTAssertEqual(r1A.etas[0].minutes, DashProtocol.etaArriving)
+        XCTAssertFalse(r1A.etas[0].isScheduled)
+        XCTAssertEqual(r1A.etas[1].minutes, 12)
+        XCTAssertTrue(r1A.etas[1].isScheduled)
+        XCTAssertNotNil(r1A.etas[1].etaDate)
+
+        // Route 6C had only an expired sample -> empty ETAs + hadExpiredOnly flag.
+        let r6C = try XCTUnwrap(board.routes.first { $0.branch.route == "6C" })
+        XCTAssertTrue(r6C.etas.isEmpty)
+        XCTAssertTrue(r6C.hadExpiredOnly)
+
+        // Route 9 last-bus remark -> etaNoService.
+        let r9 = try XCTUnwrap(board.routes.first { $0.branch.route == "9" })
+        XCTAssertEqual(r9.etas.first?.minutes, DashProtocol.etaNoService)
+        XCTAssertTrue(r9.hasNoServiceOnly)
+
+        // Upstream data_timestamp is retained and flagged stale after 5 minutes.
+        let freshness = TransitFreshness(fetchedAt: board.sourceTimestamp, isFallbackCache: false, loadAttempted: true)
+        XCTAssertTrue(freshness.isStale(now: now))
+        XCTAssertEqual(freshness.appStatusText(now: now), "舊資料 · 13:02")
+    }
+
+    func testParseBusETARecoversUniqueRenumberedSequence() throws {
+        let now = ISO8601DateFormatter().date(from: "2026-07-17T13:00:00+08:00")!
+        let json = """
+        {"generated_timestamp":"2026-07-17T13:00:00+08:00","data":[
+          {"dir":"I","service_type":1,"seq":8,"eta":"2026-07-17T13:02:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"dir":"O","service_type":2,"seq":20,"eta":"2026-07-17T13:04:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"dir":"O","service_type":1,"seq":13,"eta":"2026-07-17T13:06:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"dir":"O","service_type":1,"seq":13,"eta":"2026-07-17T13:16:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"}
+        ]}
+        """.data(using: .utf8)!
+
+        // A single ETA seq alone MUST NEVER infer uniqueness when directory membership is unknown.
+        XCTAssertNil(
+            TransitService.parseBusETAResult(json, dir: "O", serviceType: "1", seq: 12, now: now)
+        )
+
+        // Official /route-stop/ proves STOP_UNIQ appears exactly once on 1A/O/1 at seq 13.
+        let routeStopJSON = """
+        {"data":[
+          {"route":"1A","bound":"O","service_type":"1","seq":"12","stop":"STOP_PREV"},
+          {"route":"1A","bound":"O","service_type":"1","seq":"13","stop":"STOP_UNIQ"},
+          {"route":"1A","bound":"O","service_type":"1","seq":"14","stop":"STOP_NEXT"}
+        ]}
+        """.data(using: .utf8)!
+        let pairs = TransitService.parseKMBRouteStopPairs(routeStopJSON)
+        let membership = TransitService.classifyKMBStopMembership(stopId: "STOP_UNIQ", routeStopPairs: pairs)
+        XCTAssertEqual(membership, .unique(seq: 13))
+
+        // With authoritative unique membership (12 -> 13), parseBusETAResult recovers seq 13
+        // without mixing dir=I or service_type=2, and permits generic alias for legacy callers.
+        let result = try XCTUnwrap(
+            TransitService.parseBusETAResult(
+                json, dir: "O", serviceType: "1", seq: 12, stopMembership: membership, now: now)
+        )
+        XCTAssertFalse(result.hasRepeatedSeq)
+        XCTAssertTrue(result.allowGenericAlias)
+        XCTAssertEqual(result.etas.minutes[0], 6)
+        XCTAssertEqual(result.etas.minutes[1], 16)
+        XCTAssertEqual(result.etas.minutes[2], DashProtocol.etaNA)
+    }
+
+    func testParseBusETAMatchesExactCircularVisitsAndRejectsAmbiguousOrEmptyMismatch() throws {
+        let now = ISO8601DateFormatter().date(from: "2026-07-17T13:00:00+08:00")!
+        let circularJSON = """
+        {"generated_timestamp":"2026-07-17T13:00:00+08:00","data":[
+          {"dir":"O","service_type":1,"seq":3,"eta":"2026-07-17T13:04:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"},
+          {"dir":"O","service_type":1,"seq":24,"eta":"2026-07-17T13:11:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"}
+        ]}
+        """.data(using: .utf8)!
+
+        // Exact matching keeps circular visits completely separate and flags hasRepeatedSeq.
+        let visit1 = try XCTUnwrap(
+            TransitService.parseBusETAResult(circularJSON, dir: "O", serviceType: "1", seq: 3, now: now)
+        )
+        XCTAssertTrue(visit1.hasRepeatedSeq)
+        XCTAssertEqual(visit1.etas.minutes[0], 4)
+        XCTAssertEqual(visit1.etas.minutes[1], DashProtocol.etaNA)
+
+        let visit2 = try XCTUnwrap(
+            TransitService.parseBusETAResult(circularJSON, dir: "O", serviceType: "1", seq: 24, now: now)
+        )
+        XCTAssertTrue(visit2.hasRepeatedSeq)
+        XCTAssertEqual(visit2.etas.minutes[0], 11)
+        XCTAssertEqual(visit2.etas.minutes[1], DashProtocol.etaNA)
+
+        // Ambiguous renumbered circular visits (old seq 12 vs actual {3, 24}) MUST return nil
+        // instead of mixing visits or returning a successful-empty ETAs.
+        XCTAssertNil(
+            TransitService.parseBusETA(circularJSON, dir: "O", serviceType: "1", seq: 12, now: now)
+        )
+
+        // No rows for requested direction+service with an explicit seq MUST also return nil
+        // so last-good cache is never overwritten with blank ETAs.
+        let wrongDirOnly = """
+        {"generated_timestamp":"2026-07-17T13:00:00+08:00","data":[
+          {"dir":"I","service_type":1,"seq":8,"eta":"2026-07-17T13:05:00+08:00"}
+        ]}
+        """.data(using: .utf8)!
+        XCTAssertNil(
+            TransitService.parseBusETA(wrongDirOnly, dir: "O", serviceType: "1", seq: 12, now: now)
+        )
+    }
+
+    func testCachedETAsIsolatesRepeatedVisitsAndPreservesGenericFallbackForUnique() throws {
+        let suiteName = "TransitServiceSeqCacheTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let params = ["op": "kmb", "stop": "STOP_CIRC", "route": "2A", "dir": "O", "serviceType": "1"]
+        let t1 = Date(timeIntervalSince1970: 1_784_264_400)
+        let t2 = Date(timeIntervalSince1970: 1_784_264_500)
+        let legacySample = TransitService.ETAs(minutes: [7, 15, DashProtocol.etaNA], flags: 0)
+        let visit3Sample = TransitService.ETAs(minutes: [4, DashProtocol.etaNA, DashProtocol.etaNA], flags: 0)
+        let visit24Sample = TransitService.ETAs(minutes: [11, DashProtocol.etaNA, DashProtocol.etaNA], flags: 0)
+
+        // Seq-bearing lookups do NOT fall back to generic cache by default (protects unknown/repeated lines);
+        // true sequence-less legacy callers read the generic key directly, and callers with proven
+        // unique membership can explicitly opt into allowGenericFallback: true.
+        TransitService.writeCache(legacySample, params: params, stopSeq: nil, at: t1, defaults: defaults)
+        XCTAssertNil(TransitService.cachedETAs(params: params, stopSeq: 12, defaults: defaults))
+        let legacyDirect = try XCTUnwrap(
+            TransitService.cachedETAs(params: params, stopSeq: nil, defaults: defaults)
+        )
+        XCTAssertEqual(legacyDirect.etas, legacySample)
+        let explicitFallback = try XCTUnwrap(
+            TransitService.cachedETAs(params: params, stopSeq: 12, allowGenericFallback: true, defaults: defaults)
+        )
+        XCTAssertEqual(explicitFallback.etas, legacySample)
+
+        // Writing a repeated circular visit (writeGenericAlias: false) isolates by stopSeq
+        // and clears any stale generic key so visits never cross-contaminate.
+        TransitService.writeCache(
+            visit3Sample, params: params, stopSeq: 3, writeGenericAlias: false, at: t2, defaults: defaults
+        )
+        XCTAssertNil(TransitService.cachedETAs(params: params, stopSeq: nil, defaults: defaults))
+        XCTAssertNil(TransitService.cachedETAs(params: params, stopSeq: 24, defaults: defaults))
+        XCTAssertEqual(
+            TransitService.cachedETAs(params: params, stopSeq: 3, defaults: defaults)?.etas,
+            visit3Sample
+        )
+
+        TransitService.writeCache(
+            visit24Sample, params: params, stopSeq: 24, writeGenericAlias: false, at: t2, defaults: defaults
+        )
+        XCTAssertEqual(
+            TransitService.cachedETAs(params: params, stopSeq: 3, defaults: defaults)?.etas,
+            visit3Sample
+        )
+        XCTAssertEqual(
+            TransitService.cachedETAs(params: params, stopSeq: 24, defaults: defaults)?.etas,
+            visit24Sample
+        )
+
+        // Writing a uniquely-proved stop with writeGenericAlias: true keeps both seq-specific
+        // and generic keys so true sequence-less legacy callers remain readable while seq-bearing
+        // lookups still stay isolated unless allowGenericFallback is explicitly opted in.
+        let uniqueParams = ["op": "kmb", "stop": "STOP_UNIQ", "route": "1A", "dir": "O", "serviceType": "1"]
+        let uniqueSample = TransitService.ETAs(minutes: [5, 14, DashProtocol.etaNA], flags: 0)
+        TransitService.writeCache(
+            uniqueSample, params: uniqueParams, stopSeq: 12, writeGenericAlias: true, at: t2, defaults: defaults
+        )
+        XCTAssertEqual(
+            TransitService.cachedETAs(params: uniqueParams, stopSeq: 12, defaults: defaults)?.etas,
+            uniqueSample
+        )
+        XCTAssertEqual(
+            TransitService.cachedETAs(params: uniqueParams, stopSeq: nil, defaults: defaults)?.etas,
+            uniqueSample
+        )
+        XCTAssertNil(
+            TransitService.cachedETAs(params: uniqueParams, stopSeq: 13, defaults: defaults)
+        )
+        XCTAssertEqual(
+            TransitService.cachedETAs(params: uniqueParams, stopSeq: 13, allowGenericFallback: true, defaults: defaults)?.etas,
+            uniqueSample
+        )
+    }
+
+    func testTwoVisitOfficialRouteReturningOnlyOtherVisitPreservesExactCache() async throws {
+        let suiteName = "TransitServiceTwoVisitRegression.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let now = ISO8601DateFormatter().date(from: "2026-07-17T13:00:00+08:00")!
+        let params = ["op": "kmb", "stop": "STOP_CIRC", "route": "2A", "dir": "O", "serviceType": "1"]
+
+        // Official /route-stop/ proves STOP_CIRC is visited TWICE on 2A/O/1 (seq 3 and seq 24).
+        let officialRouteStopJSON = """
+        {"data":[
+          {"route":"2A","bound":"O","service_type":"1","seq":"3","stop":"STOP_CIRC"},
+          {"route":"2A","bound":"O","service_type":"1","seq":"12","stop":"STOP_MID"},
+          {"route":"2A","bound":"O","service_type":"1","seq":"24","stop":"STOP_CIRC"}
+        ]}
+        """.data(using: .utf8)!
+        let officialMembership = TransitService.classifyKMBStopMembership(
+            stopId: "STOP_CIRC",
+            routeStopPairs: TransitService.parseKMBRouteStopPairs(officialRouteStopJSON))
+        XCTAssertEqual(officialMembership, .repeated(seqs: [3, 24]))
+
+        // Tick 1: ETA feed has visit 3 (4 min).
+        let visit3OnlyJSON = """
+        {"generated_timestamp":"2026-07-17T13:00:00+08:00","data":[
+          {"dir":"O","service_type":1,"seq":3,"eta":"2026-07-17T13:04:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"}
+        ]}
+        """.data(using: .utf8)!
+        // Tick 2: ETA feed returns ONLY the OTHER visit (seq 24, 11 min); visit 3 is absent.
+        let visit24OnlyJSON = """
+        {"generated_timestamp":"2026-07-17T13:01:00+08:00","data":[
+          {"dir":"O","service_type":1,"seq":24,"eta":"2026-07-17T13:11:00+08:00","data_timestamp":"2026-07-17T13:00:50+08:00"}
+        ]}
+        """.data(using: .utf8)!
+
+        var payload = visit3OnlyJSON
+        let svc = TransitService(
+            dataLoader: { _ in payload },
+            membershipResolver: { _, _, _, _ in officialMembership },
+            cacheDefaults: defaults)
+
+        let firstResult = await svc.fetchAndCache(params: params, stopSeq: 3, now: now)
+        let first = try XCTUnwrap(firstResult)
+        XCTAssertEqual(first.minutes[0], 4)
+        // Must NOT write a generic alias for a repeated stop.
+        XCTAssertNil(TransitService.cachedETAs(params: params, stopSeq: nil, defaults: defaults))
+        XCTAssertNil(TransitService.cachedETAs(params: params, stopSeq: 24, defaults: defaults))
+
+        // Tick 2 returns only seq 24 -> fetchAndCache for seq 3 MUST return nil and keep seq 3's
+        // last-good cache intact without overwriting from visit 24.
+        payload = visit24OnlyJSON
+        let second = await svc.fetchAndCache(params: params, stopSeq: 3, now: now.addingTimeInterval(60))
+        XCTAssertNil(second)
+        let preserved = try XCTUnwrap(TransitService.cachedETAs(params: params, stopSeq: 3, defaults: defaults))
+        XCTAssertEqual(preserved.etas.minutes[0], 4)
+        XCTAssertNil(TransitService.cachedETAs(params: params, stopSeq: 24, defaults: defaults))
+    }
+
+    func testUniqueRenumberedRecoveryAfterDirectoryRetryAndSafeEmptyStatus() async throws {
+        let suiteName = "TransitServiceRetryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let now = ISO8601DateFormatter().date(from: "2026-07-17T13:00:00+08:00")!
+        let params = ["op": "kmb", "stop": "STOP_UNIQ", "route": "1A", "dir": "O", "serviceType": "1"]
+
+        // Seed last-good cache for old seq 12.
+        let oldCache = TransitService.ETAs(minutes: [8, DashProtocol.etaNA, DashProtocol.etaNA], flags: 0)
+        TransitService.writeCache(oldCache, params: params, stopSeq: 12, writeGenericAlias: false, at: now.addingTimeInterval(-120), defaults: defaults)
+
+        let renumberedETAJSON = """
+        {"generated_timestamp":"2026-07-17T13:00:00+08:00","data":[
+          {"dir":"O","service_type":1,"seq":13,"eta":"2026-07-17T13:06:00+08:00","data_timestamp":"2026-07-17T12:59:50+08:00"}
+        ]}
+        """.data(using: .utf8)!
+        let emptyETAJSON = """
+        {"generated_timestamp":"2026-07-17T13:05:00+08:00","data":[]}
+        """.data(using: .utf8)!
+
+        var currentMembership: KMBStopVisitMembership = .unknown
+        var currentPayload = renumberedETAJSON
+        var lookupCount = 0
+        let svc = TransitService(
+            dataLoader: { _ in currentPayload },
+            membershipResolver: { _, _, _, _ in
+                lookupCount += 1
+                return currentMembership
+            },
+            cacheDefaults: defaults)
+
+        // Attempt 1: directory lookup unavailable (.unknown) -> MUST NOT infer uniqueness from
+        // single ETA seq 13; returns nil and keeps last-good seq 12 cache.
+        let attempt1 = await svc.fetchAndCache(params: params, stopSeq: 12, now: now)
+        XCTAssertNil(attempt1)
+        XCTAssertEqual(lookupCount, 1)
+        XCTAssertEqual(TransitService.cachedETAs(params: params, stopSeq: 12, defaults: defaults)?.etas.minutes[0], 8)
+
+        // Attempt 2 (retry): directory lookup succeeds and proves .unique(seq: 13) -> recovers
+        // renumbered ETA and writes both seq 12 cache and generic alias for legacy callers.
+        currentMembership = .unique(seq: 13)
+        let attempt2Result = await svc.fetchAndCache(params: params, stopSeq: 12, now: now)
+        let attempt2 = try XCTUnwrap(attempt2Result)
+        XCTAssertEqual(lookupCount, 2)
+        XCTAssertEqual(attempt2.minutes[0], 6)
+        XCTAssertEqual(TransitService.cachedETAs(params: params, stopSeq: 12, defaults: defaults)?.etas.minutes[0], 6)
+        XCTAssertEqual(TransitService.cachedETAs(params: params, stopSeq: nil, defaults: defaults)?.etas.minutes[0], 6)
+
+        // Genuine empty status: safe when proven .unique, rejected when .unknown or .repeated.
+        currentPayload = emptyETAJSON
+        let safeEmptyResult = await svc.fetchAndCache(params: params, stopSeq: 12, now: now.addingTimeInterval(300))
+        let safeEmpty = try XCTUnwrap(safeEmptyResult)
+        XCTAssertEqual(safeEmpty.minutes[0], DashProtocol.etaNA)
+        XCTAssertNil(
+            TransitService.parseBusETA(emptyETAJSON, dir: "O", serviceType: "1", seq: 12, stopMembership: .unknown, now: now)
+        )
+        XCTAssertNil(
+            TransitService.parseBusETA(emptyETAJSON, dir: "O", serviceType: "1", seq: 3, stopMembership: .repeated(seqs: [3, 24]), now: now)
+        )
+    }
+
     // MARK: Sushiro
 
     func testSushiroParseWaitAndStatusEdgeCases() throws {

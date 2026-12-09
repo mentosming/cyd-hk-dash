@@ -1,0 +1,3 @@
+https://raw.githubusercontent.com/google/fonts/main/ofl/chironheihk/ChironHeiHK%5Bwght%5D.ttf
+source sha256 0d788ded72dc88f478818182179af4c7cd143df0bf86557d29729ab132333930
+Static subsets for app UI and KMB station names.

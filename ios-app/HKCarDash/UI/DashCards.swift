@@ -10,6 +10,12 @@ struct TransitDisplayLine {
     let op: String
     let etas: TransitService.ETAs?
     let freshness: TransitFreshness
+    var stopId: String? = nil
+    var stopName: String? = nil
+    var route: String? = nil
+    var destName: String? = nil
+    var dir: String? = nil
+    var serviceType: String? = nil
 }
 
 // MARK: - 隧道收費
@@ -480,8 +486,191 @@ struct TransitCardView: View {
     var now: Date = Date()
     var isCompact: Bool = false
     var onConfigure: (() -> Void)? = nil
+    var onOpenMapStop: ((TransitDisplayLine) -> Void)? = nil
+
+    private var isSingleKMBBoard: Bool {
+        lines.count == 1 && lines.first?.op == "kmb"
+    }
 
     var body: some View {
+        Group {
+            if isSingleKMBBoard, let kmb = lines.first {
+                pinkKMBStationBoard(kmb)
+            } else {
+                standardTransitCard
+            }
+        }
+    }
+
+    // MARK: Single-KMB Pink Station Board (香港有格 Phase A)
+
+    private func pinkKMBStationBoard(_ line: TransitDisplayLine) -> some View {
+        let split = CityFormat.transitSplitLabel(line.label)
+        let routeTitle = (line.route?.isEmpty == false)
+            ? line.route!
+            : (split.route.isEmpty ? line.label : split.route)
+        let destText: String = {
+            if let d = line.destName, !d.isEmpty { return "往 \(d)" }
+            if !split.dest.isEmpty { return split.dest }
+            return ""
+        }()
+        let exactStopName = line.stopName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isSpecial = (line.serviceType?.isEmpty == false) && line.serviceType != "1"
+
+        return VStack(spacing: 0) {
+            if isCompact {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 6) {
+                        kmbRouteBadge(routeTitle, compact: true)
+                        if isSpecial, let st = line.serviceType {
+                            Text("特\(st)")
+                                .font(Brand.textMedium(10, relativeTo: .caption2))
+                                .foregroundStyle(Brand.kmbRed)
+                                .padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(Brand.ivoryCard, in: Capsule())
+                        }
+                        Spacer(minLength: 2)
+                        Image("ArrivalBus")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(height: 28)
+                            .accessibilityHidden(true)
+                    }
+
+                    if !exactStopName.isEmpty {
+                        Label(exactStopName, systemImage: "mappin.and.ellipse")
+                            .font(Brand.textMedium(11, relativeTo: .caption2))
+                            .foregroundStyle(Brand.ink)
+                            .lineLimit(1)
+                    }
+
+                    if !destText.isEmpty {
+                        Text(destText)
+                            .font(Brand.displayExtraBold(12, relativeTo: .caption))
+                            .foregroundStyle(Brand.inkMuted)
+                            .lineLimit(1)
+                    }
+
+                    heroPrimaryETA(line, compact: true)
+
+                    if let stopId = line.stopId, !stopId.isEmpty, let onOpenMapStop {
+                        Button { onOpenMapStop(line) } label: {
+                            Label("地圖睇站", systemImage: "map.fill")
+                                .font(Brand.textMedium(11, relativeTo: .caption2))
+                                .foregroundStyle(Brand.kmbRed)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(Brand.ivoryCard, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Brand.stationPinkBorder.opacity(0.6), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("喺地圖睇\(exactStopName.isEmpty ? routeTitle : exactStopName)巴士站")
+                        .accessibilityHint("切換去地圖並揀選同一個巴士站")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 11)
+                .padding(.bottom, 9)
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .center, spacing: 7) {
+                            kmbRouteBadge(routeTitle, compact: false)
+                            if isSpecial, let st = line.serviceType {
+                                Text("特別班 \(st)")
+                                    .font(Brand.textMedium(11, relativeTo: .caption2))
+                                    .foregroundStyle(Brand.kmbRed)
+                                    .padding(.horizontal, 7).padding(.vertical, 3)
+                                    .background(Brand.ivoryCard, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(Brand.stationPinkBorder.opacity(0.55), lineWidth: 1))
+                            }
+                            Spacer(minLength: 2)
+                            if let stopId = line.stopId, !stopId.isEmpty, let onOpenMapStop {
+                                Button { onOpenMapStop(line) } label: {
+                                    Label("地圖睇站", systemImage: "map.fill")
+                                        .font(Brand.textMedium(12, relativeTo: .caption))
+                                        .foregroundStyle(Brand.kmbRed)
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .background(Brand.ivoryCard, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Brand.stationPinkBorder.opacity(0.65), lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("喺地圖睇\(exactStopName.isEmpty ? routeTitle : exactStopName)巴士站")
+                                .accessibilityHint("切換去地圖並揀選同一個巴士站")
+                            }
+                        }
+
+                        if !exactStopName.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: "mappin.and.ellipse")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(Brand.kmbRed)
+                                Text(exactStopName)
+                                    .font(Brand.textMedium(13, relativeTo: .subheadline))
+                                    .foregroundStyle(Brand.ink)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Brand.ivoryCard.opacity(0.85), in: Capsule())
+                        }
+
+                        if !destText.isEmpty {
+                            Text(destText)
+                                .font(Brand.displayExtraBold(17, relativeTo: .headline))
+                                .foregroundStyle(Brand.ink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+
+                        heroPrimaryETA(line, compact: false)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Image("ArrivalBus")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 132, maxHeight: 110)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+            }
+
+            heroFooterBar(line)
+        }
+        .background(
+            LinearGradient(
+                colors: [Brand.stationPink, Brand.stationPinkSoft],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Brand.inkBorder, lineWidth: 1.8)
+        )
+        .shadow(color: Brand.ink.opacity(0.08), radius: 6, x: 0, y: 3)
+    }
+
+    private func kmbRouteBadge(_ text: String, compact: Bool) -> some View {
+        Text(text)
+            .font(Brand.displayHeavy(compact ? 16 : 24, relativeTo: compact ? .subheadline : .title2))
+            .foregroundStyle(Brand.ivoryCard)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, compact ? 10 : 14)
+            .padding(.vertical, compact ? 3 : 5)
+            .background(Brand.kmbRed,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Brand.inkBorder.opacity(0.6), lineWidth: 1.2)
+            )
+    }
+
+    // MARK: Standard multi-route & non-KMB card (preserved)
+
+    private var standardTransitCard: some View {
         VStack(spacing: 0) {
             if let hero = lines.first {
                 if isCompact {
@@ -631,8 +820,8 @@ struct TransitCardView: View {
                     .foregroundStyle(isStale ? Brand.sunTop : Brand.ivoryCard.opacity(0.85))
                     .lineLimit(1)
             } else {
-                Text(nextArrivalSummary(second: nextSecond, third: nextThird, flags: line.etas?.flags ?? 0))
-                    .font(.subheadline.weight(.bold))
+                Text(nextArrivalSummary(line: line, second: nextSecond, third: nextThird, flags: line.etas?.flags ?? 0))
+                    .font(Brand.textMedium(14, relativeTo: .subheadline))
                     .foregroundStyle(Brand.ivoryCard)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -652,18 +841,22 @@ struct TransitCardView: View {
         .background(Brand.inkNavy)
     }
 
-    private func nextArrivalSummary(second: UInt8, third: UInt8, flags: UInt8) -> String {
+    private func nextArrivalSummary(line: TransitDisplayLine, second: UInt8, third: UInt8, flags: UInt8) -> String {
+        let s2Sched = line.etas?.isScheduled(at: 1) == true
+        let s3Sched = line.etas?.isScheduled(at: 2) == true
+        let p2 = s2Sched ? "原定 " : ""
+        let p3 = s3Sched ? "原定 " : ""
         if second == DashProtocol.etaArriving {
-            return "下一班  即將到達"
+            return "下一班  \(p2)即將到達"
         }
         if second < DashProtocol.etaNoService {
             if third < DashProtocol.etaNoService {
-                return "下一班  \(second) 分鐘 · \(third) 分鐘"
+                return "下一班  \(p2)\(second) 分鐘 · \(p3)\(third) 分鐘"
             }
-            return "下一班  \(second) 分鐘"
+            return "下一班  \(p2)\(second) 分鐘"
         }
         if flags & 0x01 != 0 {
-            return "預定班次 · 未有實時定位"
+            return "原定班次 · 未有實時定位"
         }
         return "暫無下一班資料"
     }
@@ -673,37 +866,46 @@ struct TransitCardView: View {
         let first = etaMinute(line.etas, at: 0)
         let flags = line.etas?.flags ?? 0
         let delayed = (flags & 0x04) != 0
+        let firstScheduled = line.etas?.isScheduled(at: 0) == true
 
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             switch first {
             case DashProtocol.etaArriving:
                 Text("即將到達")
-                    .font(.system(size: compact ? 22 : 34, weight: .heavy, design: .rounded))
+                    .font(Brand.displayHeavy(compact ? 22 : 34, relativeTo: compact ? .title3 : .largeTitle))
                     .foregroundStyle(Brand.vermilion)
                     .minimumScaleFactor(0.75)
                     .lineLimit(1)
             case DashProtocol.etaNoService:
                 Text("尾班已開")
-                    .font(.system(size: compact ? 18 : 26, weight: .bold, design: .rounded))
+                    .font(Brand.displayExtraBold(compact ? 18 : 26, relativeTo: .title3))
                     .foregroundStyle(Brand.inkMuted)
             case DashProtocol.etaNA:
                 if (flags & 0x01) != 0 {
-                    Text("預定班次")
-                        .font(.system(size: compact ? 18 : 24, weight: .bold, design: .rounded))
+                    Text("原定班次")
+                        .font(Brand.displayExtraBold(compact ? 18 : 24, relativeTo: .title3))
                         .foregroundStyle(Brand.inkMuted)
                 } else {
                     Text(line.freshness.loadAttempted ? "暫無資料" : "載入中…")
-                        .font(.system(size: compact ? 18 : 24, weight: .bold, design: .rounded))
+                        .font(Brand.displayExtraBold(compact ? 18 : 24, relativeTo: .title3))
                         .foregroundStyle(Brand.inkMuted)
                 }
             default:
                 Text("\(first)")
-                    .font(.system(size: compact ? 36 : 52, weight: .heavy, design: .rounded))
+                    .font(Brand.displayHeavy(compact ? 36 : 52, relativeTo: .largeTitle))
                     .monospacedDigit()
-                    .foregroundStyle(Brand.ink)
+                    .foregroundStyle(firstScheduled ? Brand.inkMuted : Brand.ink)
                 Text("分鐘")
-                    .font(.system(size: compact ? 14 : 20, weight: .bold, design: .rounded))
+                    .font(Brand.displayExtraBold(compact ? 14 : 20, relativeTo: .headline))
+                    .foregroundStyle(firstScheduled ? Brand.inkMuted : Brand.ink)
+            }
+
+            if firstScheduled && first < DashProtocol.etaNoService {
+                Text("原定")
+                    .font(Brand.textMedium(10, relativeTo: .caption2))
                     .foregroundStyle(Brand.ink)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Brand.sunTop, in: Capsule())
             }
 
             if delayed {

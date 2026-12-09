@@ -22,7 +22,16 @@ struct TransitFavoriteQuery: EntityQuery {
     private func all() -> [TransitFavorite] {
         DashboardConfig.current.cards(of: .transit)
             .filter { !$0.params.isEmpty }
-            .map { TransitFavorite(id: $0.favoriteKey, label: $0.label.isEmpty ? $0.favoriteKey : $0.label) }
+            .map { card in
+                let base = card.label.isEmpty ? card.favoriteKey : card.label
+                if card.transitLines.count == 1,
+                   let stopName = card.transitLines.first?.stopName,
+                   !stopName.isEmpty,
+                   !base.contains(stopName) {
+                    return TransitFavorite(id: card.favoriteKey, label: "\(base)（\(stopName)）")
+                }
+                return TransitFavorite(id: card.favoriteKey, label: base)
+            }
     }
     func entities(for identifiers: [String]) async throws -> [TransitFavorite] {
         all().filter { identifiers.contains($0.id) }
@@ -139,12 +148,14 @@ struct TransitProvider: AppIntentTimelineProvider {
         var out: [TransitWidgetLine] = []
 
         for line in card.transitLines.prefix(cap) {
-            if let live = await svc.fetchAndCache(params: line.params, now: now) {
+            if let live = await svc.fetchAndCache(params: line.params, stopSeq: line.stopSeq, now: now) {
                 out.append(TransitWidgetLine(
-                    label: line.label, etas: live, observedAt: now, isFallbackCache: false))
-            } else if let cached = TransitService.cachedETAs(params: line.params) {
+                    label: line.label, etas: live,
+                    observedAt: live.dataTimestamp ?? now, isFallbackCache: false))
+            } else if let cached = TransitService.cachedETAs(params: line.params, stopSeq: line.stopSeq) {
                 out.append(TransitWidgetLine(
-                    label: line.label, etas: cached.etas, observedAt: cached.at, isFallbackCache: true))
+                    label: line.label, etas: cached.etas,
+                    observedAt: cached.etas.dataTimestamp ?? cached.at, isFallbackCache: true))
             } else {
                 out.append(TransitWidgetLine(
                     label: line.label, etas: nil, observedAt: nil, isFallbackCache: false))
@@ -187,7 +198,8 @@ struct TransitWidgetView: View {
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
                 Label("預計到站", systemImage: "bus.fill")
-                    .font(.caption2.weight(.bold)).foregroundStyle(Brand.hkTeal)
+                    .font(Brand.displayExtraBold(11, relativeTo: .caption2))
+                    .foregroundStyle(Brand.kmbRed)
                 Spacer(minLength: 2)
                 Image("ArrivalBus")
                     .resizable()
@@ -210,7 +222,7 @@ struct TransitWidgetView: View {
                     HStack(spacing: 6) {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(route.isEmpty ? line.label : route)
-                                .font(.system(size: 16, weight: .heavy, design: .rounded))
+                                .font(Brand.displayHeavy(16, relativeTo: .headline))
                                 .foregroundStyle(Brand.ink).lineLimit(1)
                             if !dest.isEmpty {
                                 Text(dest).font(.system(size: 9))

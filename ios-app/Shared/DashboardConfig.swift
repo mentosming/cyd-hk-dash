@@ -114,8 +114,82 @@ struct TransitLine: Codable, Equatable, Identifiable {
     /// op/route/stop/dir/serviceType/line/sta — same shape the pickers emit.
     var params: [String: String]
     var label: String   // e.g. "296D往尚德" or "將軍澳往寶琳"
+    /// Optional KMB station metadata (backward-compatible with older saved JSON).
+    var stopName: String? = nil
+    var destName: String? = nil
+    var stopSeq: Int? = nil
 
-    var etaKey: String { TransitService.key(for: params) }
+    init(id: UUID = UUID(),
+         params: [String: String],
+         label: String,
+         stopName: String? = nil,
+         destName: String? = nil,
+         stopSeq: Int? = nil) {
+        self.id = id
+        self.params = params
+        self.label = label
+        self.stopName = stopName
+        self.destName = destName
+        self.stopSeq = stopSeq
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, params, label, stopName, destName, stopSeq
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        params = try c.decodeIfPresent([String: String].self, forKey: .params) ?? [:]
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        stopName = try c.decodeIfPresent(String.self, forKey: .stopName)
+        destName = try c.decodeIfPresent(String.self, forKey: .destName)
+        stopSeq = try c.decodeIfPresent(Int.self, forKey: .stopSeq)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(params, forKey: .params)
+        try c.encode(label, forKey: .label)
+        try c.encodeIfPresent(stopName, forKey: .stopName)
+        try c.encodeIfPresent(destName, forKey: .destName)
+        try c.encodeIfPresent(stopSeq, forKey: .stopSeq)
+    }
+
+    var etaKey: String {
+        TransitService.key(for: params, stopSeq: stopSeq)
+    }
+
+    var isKMB: Bool { params["op"] == "kmb" }
+
+    /// Matches the stable KMB stop+route+dir+serviceType identity (ignoring `seq`).
+    func matchesKMBStopRoute(stopId: String, route: String, dir: String,
+                             serviceType: String) -> Bool {
+        guard params["op"] == "kmb",
+              params["stop"] == stopId,
+              (params["route"] ?? "").uppercased() == route.uppercased(),
+              (params["dir"] ?? "O").uppercased() == dir.uppercased() else {
+            return false
+        }
+        let existingST = (params["serviceType"]?.isEmpty == false) ? params["serviceType"]! : "1"
+        let wantST = serviceType.isEmpty ? "1" : serviceType
+        return existingST == wantST
+    }
+
+    /// Exact KMB stop+route+dir+serviceType(+seq) match. Legacy lines without
+    /// `stopSeq` match the same stop/route/dir/serviceType so they dedupe cleanly
+    /// without duplicating existing widgets or cards.
+    func matchesKMBChoice(stopId: String, route: String, dir: String,
+                          serviceType: String, seq: Int?) -> Bool {
+        guard matchesKMBStopRoute(stopId: stopId, route: route, dir: dir, serviceType: serviceType) else {
+            return false
+        }
+        if let existingSeq = stopSeq, existingSeq > 0, let wantSeq = seq, wantSeq > 0 {
+            return existingSeq == wantSeq
+        }
+        return true
+    }
 }
 
 /// One card on the phone dashboard / a widget favorite.
@@ -340,5 +414,175 @@ struct DashboardConfig: Codable, Equatable {
         guard let idx = cards.firstIndex(where: { $0.id == id }) else { return false }
         cards[idx].width = cards[idx].effectiveWidth.toggled
         return true
+    }
+
+    // MARK: KMB bus-map Add to Today (stable identity + dedupe + legacy migration)
+
+    enum KMBUpsertResult: Equatable {
+        case added(UUID)
+        case updatedExisting(UUID)
+        case alreadyExists(UUID)
+    }
+
+    /// True if any transit card on Today already tracks this KMB stop+route+dir+serviceType(+seq).
+    /// `isUniqueAtStop` MUST ONLY be `true` when official `TransitCatalog.kmbRouteStops(route:dir:serviceType:)`
+    /// proved exact single-visit membership for this `stopId` and branch (never inferred from a single
+    /// ETA or board row). Legacy no-sequence cards still match via `matchesKMBChoice`.
+    func containsKMBChoice(stopId: String, route: String, dir: String,
+                           serviceType: String, seq: Int? = nil,
+                           isUniqueAtStop: Bool = false) -> Bool {
+        if cards.contains(where: { card in
+            card.kind == .transit && card.transitLines.contains { line in
+                line.matchesKMBChoice(stopId: stopId, route: route, dir: dir,
+                                      serviceType: serviceType, seq: seq)
+            }
+        }) {
+            return true
+        }
+        guard isUniqueAtStop else { return false }
+        var matchCount = 0
+        for card in cards where card.kind == .transit {
+            for line in card.transitLines where line.matchesKMBStopRoute(
+                stopId: stopId, route: route, dir: dir, serviceType: serviceType
+            ) {
+                matchCount += 1
+            }
+        }
+        return matchCount == 1
+    }
+
+    /// True when no exact sequence match exists, but Today has a single saved KMB line for
+    /// this same `(stopId, route, dir, serviceType)` with a different `stopSeq`. Callers use
+    /// this to trigger on-demand canonical `/route-stop/` verification only for candidate
+    /// migration targets instead of prefetching every route on a stop board blindly.
+    func hasRenumberingCandidate(stopId: String, route: String, dir: String,
+                                 serviceType: String, seq: Int?) -> Bool {
+        guard let seq, seq > 0 else { return false }
+        if containsKMBChoice(stopId: stopId, route: route, dir: dir,
+                             serviceType: serviceType, seq: seq,
+                             isUniqueAtStop: false) {
+            return false
+        }
+        var matchCount = 0
+        for card in cards where card.kind == .transit {
+            for line in card.transitLines where line.matchesKMBStopRoute(
+                stopId: stopId, route: route, dir: dir, serviceType: serviceType
+            ) {
+                matchCount += 1
+            }
+        }
+        return matchCount == 1
+    }
+
+    /// Adds a KMB stop+route branch choice to Today without duplicating an existing
+    /// card. Preserves existing card UUID and `favoriteKey` (so configured widgets
+    /// keep working) when enriching legacy cards or re-adding a unique stop whose
+    /// stop/destination name or sequence number changed.
+    @discardableResult
+    mutating func upsertKMBTransitCard(
+        stopId: String,
+        stopName: String,
+        route: String,
+        dir: String,
+        serviceType: String,
+        destTc: String,
+        seq: Int? = nil,
+        isUniqueAtStop: Bool = false
+    ) -> KMBUpsertResult {
+        let normRoute = route.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let normDir = dir.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let normST = serviceType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "1" : serviceType
+        let cleanStopName = stopName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDest = destTc.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normSeq = (seq ?? 0) > 0 ? seq : nil
+        let lineLabel = cleanDest.isEmpty ? normRoute : "\(normRoute)往\(cleanDest)"
+
+        var matchedLocation: (cardIndex: Int, lineIndex: Int)?
+        for ci in cards.indices where cards[ci].kind == .transit {
+            let lines = cards[ci].transitLines
+            if let li = lines.firstIndex(where: {
+                $0.matchesKMBChoice(stopId: stopId, route: normRoute, dir: normDir,
+                                    serviceType: normST, seq: normSeq)
+            }) {
+                matchedLocation = (ci, li)
+                break
+            }
+        }
+
+        // For a unique stop visit, fall back to matching by stop+route+dir+serviceType
+        // only when there is exactly one saved line for that tuple (never ambiguous circular visits).
+        if matchedLocation == nil && isUniqueAtStop {
+            var candidates: [(Int, Int)] = []
+            for ci in cards.indices where cards[ci].kind == .transit {
+                let lines = cards[ci].transitLines
+                for li in lines.indices where lines[li].matchesKMBStopRoute(
+                    stopId: stopId, route: normRoute, dir: normDir, serviceType: normST
+                ) {
+                    candidates.append((ci, li))
+                }
+            }
+            if candidates.count == 1 {
+                matchedLocation = candidates[0]
+            }
+        }
+
+        if let (ci, li) = matchedLocation {
+            var lines = cards[ci].transitLines
+            var changed = false
+            var destChanged = false
+            if !cleanStopName.isEmpty && lines[li].stopName != cleanStopName {
+                lines[li].stopName = cleanStopName
+                changed = true
+            }
+            if !cleanDest.isEmpty && lines[li].destName != cleanDest {
+                if lines[li].destName != nil {
+                    destChanged = true
+                }
+                lines[li].destName = cleanDest
+                if lines[li].label != lineLabel {
+                    lines[li].label = lineLabel
+                }
+                changed = true
+            }
+            if let normSeq, lines[li].stopSeq != normSeq {
+                lines[li].stopSeq = normSeq
+                changed = true
+            }
+            if lines[li].params["serviceType"] != normST {
+                lines[li].params["serviceType"] = normST
+                changed = true
+            }
+            if changed {
+                let preservedLabel = cards[ci].label
+                cards[ci].transitLines = lines
+                if lines.count == 1 {
+                    if destChanged || preservedLabel.isEmpty {
+                        cards[ci].label = lines[li].label
+                    } else {
+                        cards[ci].label = preservedLabel
+                    }
+                }
+                return .updatedExisting(cards[ci].id)
+            }
+            return .alreadyExists(cards[ci].id)
+        }
+
+        let newLine = TransitLine(
+            params: [
+                "op": "kmb",
+                "stop": stopId,
+                "route": normRoute,
+                "dir": normDir,
+                "serviceType": normST,
+            ],
+            label: lineLabel,
+            stopName: cleanStopName.isEmpty ? nil : cleanStopName,
+            destName: cleanDest.isEmpty ? nil : cleanDest,
+            stopSeq: normSeq)
+        var card = DashCard(kind: .transit)
+        card.transitLines = [newLine]
+        card.label = lineLabel
+        cards.append(card)
+        return .added(card.id)
     }
 }

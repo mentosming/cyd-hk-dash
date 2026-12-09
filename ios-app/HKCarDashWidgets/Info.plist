@@ -3,7 +3,14 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>HK CarDash</string>
+	<string>香港有格</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>YauGakDisplay-Heavy.ttf</string>
+		<string>YauGakDisplay-ExtraBold.ttf</string>
+		<string>YauGakText-Medium.ttf</string>
+		<string>YauGakText-Regular.ttf</string>
+	</array>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

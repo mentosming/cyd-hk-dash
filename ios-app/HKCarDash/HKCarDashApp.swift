@@ -48,16 +48,61 @@ struct HKCarDashApp: App {
     }
 }
 
-/// Which tab is showing, and deep-link routing into it.
+/// Which tab is showing, and typed internal navigation state.
 final class Router: ObservableObject {
     enum Tab: String { case dashboard, map, device, settings }
-    @Published var tab: Tab = .dashboard
+    enum MapMode: String, CaseIterable {
+        case parking
+        case bus
 
-    /// hkcardash://tab/<name>
+        var title: String {
+            switch self {
+            case .parking: return "泊車與充電"
+            case .bus: return "巴士站"
+            }
+        }
+    }
+
+    struct BusStopFocusRequest: Equatable {
+        let stopId: String
+        let route: String?
+        let dir: String?
+        let serviceType: String?
+        let token: UUID
+
+        init(stopId: String, route: String? = nil, dir: String? = nil,
+             serviceType: String? = nil, token: UUID = UUID()) {
+            self.stopId = stopId
+            self.route = route
+            self.dir = dir
+            self.serviceType = serviceType
+            self.token = token
+        }
+    }
+
+    @Published var tab: Tab = .dashboard
+    @Published var mapMode: MapMode = .parking
+    @Published var busFocusRequest: BusStopFocusRequest?
+
+    /// Validated public URL route: `hkcardash://tab/<name>` only.
     func open(_ url: URL) {
         guard url.host == "tab", let name = url.pathComponents.last,
               let t = Tab(rawValue: name) else { return }
         tab = t
+    }
+
+    /// Typed internal handoff from Today cards to the exact KMB stop on the bus map.
+    func openBusStop(stopId: String, route: String? = nil, dir: String? = nil, serviceType: String? = nil) {
+        guard !stopId.isEmpty else { return }
+        mapMode = .bus
+        busFocusRequest = BusStopFocusRequest(stopId: stopId, route: route, dir: dir, serviceType: serviceType)
+        tab = .map
+    }
+
+    /// Typed internal handoff to the parking/meters/EV map.
+    func openParkingMap() {
+        mapMode = .parking
+        tab = .map
     }
 }
 
@@ -70,8 +115,8 @@ struct RootView: View {
                 .tabItem { Label("今日", systemImage: "gauge.with.dots.needle.33percent") }
                 .tag(Router.Tab.dashboard)
 
-            MeterMapScreen()
-                .tabItem { Label("泊車", systemImage: "map.fill") }
+            MapHubScreen()
+                .tabItem { Label("地圖", systemImage: "map.fill") }
                 .tag(Router.Tab.map)
 
             DeviceView()

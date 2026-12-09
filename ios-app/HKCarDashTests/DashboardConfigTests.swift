@@ -374,4 +374,172 @@ final class DashboardConfigTests: XCTestCase {
         XCTAssertEqual(allMissing.missingCount, 2)
         XCTAssertEqual(allMissing.freshness.widgetStatusText(now: liveNow), "暫無資料")
     }
+
+    func testUpsertKMBTransitCardMigratesLegacyAndPreventsDuplicates() throws {
+        let legacyID = UUID(uuidString: "12345678-1234-1234-1234-1234567890AB")!
+        let legacyCard = DashCard(
+            id: legacyID,
+            kind: .transit,
+            params: ["op": "kmb", "stop": "STOP_NORTH", "route": "1A", "dir": "O"],
+            label: "1A往中秀茂坪")
+        let origFavoriteKey = legacyCard.favoriteKey
+        var cfg = DashboardConfig(cards: [legacyCard])
+
+        // Re-adding the same KMB stop+route+dir+serviceType enriches legacy card in place
+        // without creating a duplicate or changing its UUID/favoriteKey.
+        let first = cfg.upsertKMBTransitCard(
+            stopId: "STOP_NORTH", stopName: "旺角奶路臣街",
+            route: "1A", dir: "O", serviceType: "1", destTc: "中秀茂坪", seq: 12)
+        XCTAssertEqual(first, .updatedExisting(legacyID))
+        XCTAssertEqual(cfg.cards.count, 1)
+        XCTAssertEqual(cfg.cards[0].id, legacyID)
+        XCTAssertEqual(cfg.cards[0].favoriteKey, origFavoriteKey)
+        XCTAssertEqual(cfg.cards[0].transitLines.first?.stopName, "旺角奶路臣街")
+        XCTAssertEqual(cfg.cards[0].transitLines.first?.destName, "中秀茂坪")
+        XCTAssertEqual(cfg.cards[0].transitLines.first?.stopSeq, 12)
+
+        // Adding the exact same choice again is a no-op duplicate check.
+        let second = cfg.upsertKMBTransitCard(
+            stopId: "STOP_NORTH", stopName: "旺角奶路臣街",
+            route: "1A", dir: "O", serviceType: "1", destTc: "中秀茂坪", seq: 12)
+        XCTAssertEqual(second, .alreadyExists(legacyID))
+        XCTAssertEqual(cfg.cards.count, 1)
+
+        // Same stop name on opposite side (different stopId) MUST add a distinct card.
+        let sameNamePair = cfg.upsertKMBTransitCard(
+            stopId: "STOP_SOUTH", stopName: "旺角奶路臣街",
+            route: "1A", dir: "O", serviceType: "1", destTc: "中秀茂坪", seq: 12)
+        if case .added(let newID) = sameNamePair {
+            XCTAssertNotEqual(newID, legacyID)
+        } else {
+            XCTFail("Expected distinct card for same-name pair with different stopId")
+        }
+        XCTAssertEqual(cfg.cards.count, 2)
+
+        // Different service_type on same stop MUST add a distinct card.
+        let specialBranch = cfg.upsertKMBTransitCard(
+            stopId: "STOP_NORTH", stopName: "旺角奶路臣街",
+            route: "1A", dir: "O", serviceType: "2", destTc: "秀茂坪(特別班)", seq: 12)
+        if case .added = specialBranch {
+            XCTAssertEqual(cfg.cards.count, 3)
+        } else {
+            XCTFail("Expected distinct card for different KMB service_type")
+        }
+
+        // Circular route repeat call at same stop with different seq MUST add a distinct card.
+        let repeatSeq = cfg.upsertKMBTransitCard(
+            stopId: "STOP_NORTH", stopName: "旺角奶路臣街",
+            route: "1A", dir: "O", serviceType: "1", destTc: "中秀茂坪", seq: 24)
+        if case .added = repeatSeq {
+            XCTAssertEqual(cfg.cards.count, 4)
+        } else {
+            XCTFail("Expected distinct card for different KMB stop sequence")
+        }
+    }
+
+    func testUpsertKMBTransitCardUpdatesUniqueRenamedAndRenumberedStopPreservingUUID() throws {
+        var cfg = DashboardConfig(cards: [])
+        let added = cfg.upsertKMBTransitCard(
+            stopId: "STOP_UNIQ", stopName: "舊站名",
+            route: "1A", dir: "O", serviceType: "1", destTc: "中秀茂坪", seq: 12,
+            isUniqueAtStop: true)
+        guard case .added(let origID) = added else {
+            return XCTFail("Expected initial card to be added")
+        }
+        let origFavoriteKey = cfg.cards[0].favoriteKey
+
+        // Unique stop is later renumbered (12 -> 15) and renamed -> containsKMBChoice recognizes it
+        // and upsert updates the existing card in place while preserving UUID and favoriteKey.
+        XCTAssertTrue(cfg.containsKMBChoice(
+            stopId: "STOP_UNIQ", route: "1A", dir: "O", serviceType: "1", seq: 15,
+            isUniqueAtStop: true))
+
+        let updated = cfg.upsertKMBTransitCard(
+            stopId: "STOP_UNIQ", stopName: "新站名",
+            route: "1A", dir: "O", serviceType: "1", destTc: "秀茂坪總站", seq: 15,
+            isUniqueAtStop: true)
+        XCTAssertEqual(updated, .updatedExisting(origID))
+        XCTAssertEqual(cfg.cards.count, 1)
+        XCTAssertEqual(cfg.cards[0].id, origID)
+        XCTAssertEqual(cfg.cards[0].favoriteKey, origFavoriteKey)
+        XCTAssertEqual(cfg.cards[0].label, "1A往秀茂坪總站")
+        XCTAssertEqual(cfg.cards[0].transitLines.first?.stopName, "新站名")
+        XCTAssertEqual(cfg.cards[0].transitLines.first?.destName, "秀茂坪總站")
+        XCTAssertEqual(cfg.cards[0].transitLines.first?.stopSeq, 15)
+
+        // When two circular visits already exist for the same stop+route+dir+serviceType,
+        // even isUniqueAtStop: true must never ambiguously overwrite either visit.
+        var circularCfg = DashboardConfig(cards: [])
+        circularCfg.upsertKMBTransitCard(
+            stopId: "STOP_CIRC", stopName: "循環站",
+            route: "2A", dir: "O", serviceType: "1", destTc: "美孚", seq: 3,
+            isUniqueAtStop: false)
+        circularCfg.upsertKMBTransitCard(
+            stopId: "STOP_CIRC", stopName: "循環站",
+            route: "2A", dir: "O", serviceType: "1", destTc: "樂華", seq: 24,
+            isUniqueAtStop: false)
+        XCTAssertEqual(circularCfg.cards.count, 2)
+        XCTAssertFalse(circularCfg.containsKMBChoice(
+            stopId: "STOP_CIRC", route: "2A", dir: "O", serviceType: "1", seq: 10,
+            isUniqueAtStop: true))
+    }
+
+    func testTwoVisitRouteWithSingleVisibleBoardRowDoesNotMisidentifyOrOverwriteOtherVisit() throws {
+        // Official /route-stop/ for 2A/O/1 visits STOP_CIRC twice (seq 3 and seq 24).
+        let routeStopJSON = """
+        {"data":[
+          {"route":"2A","bound":"O","service_type":"1","seq":"3","stop":"STOP_CIRC"},
+          {"route":"2A","bound":"O","service_type":"1","seq":"12","stop":"STOP_MID"},
+          {"route":"2A","bound":"O","service_type":"1","seq":"24","stop":"STOP_CIRC"}
+        ]}
+        """.data(using: .utf8)!
+        let routeStops = TransitCatalog.parseKMBRouteStops(routeStopJSON, stopsById: [:])
+        let membership = TransitCatalog.kmbStopVisitMembership(stopId: "STOP_CIRC", in: routeStops)
+        XCTAssertEqual(membership, .repeated(seqs: [3, 24]))
+
+        // User already saved visit seq 3 on Today.
+        var cfg = DashboardConfig(cards: [])
+        let added3 = cfg.upsertKMBTransitCard(
+            stopId: "STOP_CIRC", stopName: "循環站",
+            route: "2A", dir: "O", serviceType: "1", destTc: "美孚", seq: 3,
+            isUniqueAtStop: false)
+        guard case .added(let visit3ID) = added3 else {
+            return XCTFail("Expected visit 3 to be added")
+        }
+
+        // Stop board currently returns ONLY ONE visible row (visit seq 24).
+        // A single board row must NEVER infer uniqueness — it only flags a renumbering
+        // candidate for on-demand canonical verification.
+        XCTAssertTrue(cfg.hasRenumberingCandidate(
+            stopId: "STOP_CIRC", route: "2A", dir: "O", serviceType: "1", seq: 24))
+        // Exact match on seq 3 is NOT a renumbering candidate (no unnecessary /route-stop/ fetch).
+        XCTAssertFalse(cfg.hasRenumberingCandidate(
+            stopId: "STOP_CIRC", route: "2A", dir: "O", serviceType: "1", seq: 3))
+
+        let provenUnique: Bool = {
+            if case .unique(let seq) = membership { return seq == 24 }
+            return false
+        }()
+        XCTAssertFalse(provenUnique)
+
+        // "已在今日" MUST be false for visit 24, and tapping "加到今日" MUST add a distinct card
+        // without overwriting visit 3's UUID or stopSeq.
+        XCTAssertFalse(cfg.containsKMBChoice(
+            stopId: "STOP_CIRC", route: "2A", dir: "O", serviceType: "1", seq: 24,
+            isUniqueAtStop: provenUnique))
+
+        let added24 = cfg.upsertKMBTransitCard(
+            stopId: "STOP_CIRC", stopName: "循環站",
+            route: "2A", dir: "O", serviceType: "1", destTc: "樂華", seq: 24,
+            isUniqueAtStop: provenUnique)
+        guard case .added(let visit24ID) = added24 else {
+            return XCTFail("Expected distinct card for visit 24 instead of overwriting visit 3")
+        }
+        XCTAssertNotEqual(visit24ID, visit3ID)
+        XCTAssertEqual(cfg.cards.count, 2)
+        XCTAssertEqual(cfg.cards[0].id, visit3ID)
+        XCTAssertEqual(cfg.cards[0].transitLines.first?.stopSeq, 3)
+        XCTAssertEqual(cfg.cards[1].id, visit24ID)
+        XCTAssertEqual(cfg.cards[1].transitLines.first?.stopSeq, 24)
+    }
 }
