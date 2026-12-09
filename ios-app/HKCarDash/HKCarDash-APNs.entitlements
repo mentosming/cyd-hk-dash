@@ -6,7 +6,7 @@
 	<string>$(APS_ENVIRONMENT)</string>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.com.kmai.hkcardash</string>
+		<string>group.com.quintonworldproject.hkyaugak</string>
 	</array>
 </dict>
 </plist>

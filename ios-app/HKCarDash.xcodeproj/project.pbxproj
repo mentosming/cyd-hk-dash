@@ -534,15 +534,15 @@
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
 					27B5F5FBC240F80E28B08822 = {
-						DevelopmentTeam = A7YC2GSU54;
+						DevelopmentTeam = NJSNSAHUSJ;
 						ProvisioningStyle = Automatic;
 					};
 					7A9C4A003E649992CBF52270 = {
-						DevelopmentTeam = A7YC2GSU54;
+						DevelopmentTeam = NJSNSAHUSJ;
 						ProvisioningStyle = Automatic;
 					};
 					F453F9C56D19F0292D9AA225 = {
-						DevelopmentTeam = A7YC2GSU54;
+						DevelopmentTeam = NJSNSAHUSJ;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -792,7 +792,7 @@
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 1;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = A7YC2GSU54;
+				DEVELOPMENT_TEAM = NJSNSAHUSJ;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -832,7 +832,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.kmai.hkcardash;
+				PRODUCT_BUNDLE_IDENTIFIER = com.quintonworldproject.hkyaugak;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -849,7 +849,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.kmai.hkcardash.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = com.quintonworldproject.hkyaugak.widgets;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -866,7 +866,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.kmai.HKCarDashTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.quintonworldproject.HKCarDashTests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HKCarDash.app/HKCarDash";
@@ -910,7 +910,7 @@
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 1;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = A7YC2GSU54;
+				DEVELOPMENT_TEAM = NJSNSAHUSJ;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -952,7 +952,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.kmai.hkcardash.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = com.quintonworldproject.hkyaugak.widgets;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -975,7 +975,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.kmai.hkcardash;
+				PRODUCT_BUNDLE_IDENTIFIER = com.quintonworldproject.hkyaugak;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -991,7 +991,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.kmai.HKCarDashTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.quintonworldproject.HKCarDashTests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HKCarDash.app/HKCarDash";
