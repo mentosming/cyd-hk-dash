@@ -215,8 +215,10 @@ export class AlertPoller {
     }
 
     const sendNowMs = this.now();
+    const notifyStarted = claimed.notify_from == null || sendNowMs >= claimed.notify_from;
     const etaStillEligible = (
-      sendNowMs < claimed.expires_at
+      notifyStarted
+      && sendNowMs < claimed.expires_at
       && match.etaMs > sendNowMs
       && match.etaMs <= sendNowMs + claimed.lead_minutes * 60_000
       && isFreshDataTimestamp(match.dataTimestampMs, sendNowMs)
@@ -263,19 +265,29 @@ export class AlertPoller {
         : expDelay;
       const delayMs = Math.min(this.config.retryMaxDelayMs, Math.max(this.config.retryBaseDelayMs, requestedDelay));
       const retryAtMs = doneNowMs + delayMs;
+      const retryAfterStart = claimed.notify_from == null || retryAtMs >= claimed.notify_from;
 
       if (
         claimed.attempts < this.config.maxDeliveryAttempts
         && retryAtMs < match.etaMs
         && retryAtMs < claimed.expires_at
+        && retryAfterStart
       ) {
-        this.store.scheduleAlertRetry(
+        const scheduled = this.store.scheduleAlertRetry(
           claimed.installation_id,
           claimed.id,
           retryAtMs,
           result.reason || 'temporary_rejection',
           doneNowMs,
         );
+        if (!scheduled) {
+          this.store.markAlertFailed(
+            claimed.installation_id,
+            claimed.id,
+            'retry_window_exhausted',
+            doneNowMs,
+          );
+        }
       } else {
         this.store.markAlertFailed(
           claimed.installation_id,

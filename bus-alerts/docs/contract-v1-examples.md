@@ -143,6 +143,57 @@ Content-Type: application/json
 
 ---
 
+## 3.1 Arm a scheduled notify window (KMB only)
+
+Creation uses a distinct path so a legacy server returns `404` and cannot store the request as an immediate alert.
+
+`notifyFrom` is inclusive and `notifyUntil` is exclusive. Both are offset-aware ISO-8601. The window is when the notification may be sent, not when the bus arrives. `leadMinutes` is optional and defaults to `5` (`3`, `5`, or `10`). The first fresh real-time ETA in `(now, now + leadMinutes]` is sent once if `now` is inside `[notifyFrom, notifyUntil)`. An ETA already inside that lead at `notifyFrom` sends at the window start. Example: window `07:00`–`07:30` Hong Kong time, `leadMinutes: 10`, and ETA `07:35` sends at or after `07:25` while still before `07:30`.
+
+`GET` and `DELETE` stay on `/alerts/{alertId}`. The alert record's `expiresAt` equals `notifyUntil`. The push payload's `expiresAt` is different: it is the tap deadline, set to the later of `notifyUntil` and ETA + 2 minutes (see section 5). In the example above, a push sent at `07:29` for a `07:35` ETA carries `expiresAt` `07:37`, while APNs expiration and FCM TTL still end at `07:30`.
+
+```http
+PUT /v1/installations/550e8400-e29b-41d4-a716-446655440000/scheduled-alerts/22222222-2222-4222-8222-222222222222
+Authorization: Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+Content-Type: application/json
+
+{
+  "stopId": "0123456789ABCDEF",
+  "route": "1A",
+  "direction": "O",
+  "serviceType": 1,
+  "stopSequence": 4,
+  "leadMinutes": 10,
+  "notifyFrom": "2026-12-09T07:00:00+08:00",
+  "notifyUntil": "2026-12-09T07:30:00+08:00"
+}
+```
+
+`201 Created` (new) / `200 OK` (exact same window replay, including after the row is `expired`):
+
+```json
+{
+  "id": "22222222-2222-4222-8222-222222222222",
+  "state": "armed",
+  "expiresAt": "2026-12-08T23:30:00.000Z",
+  "notifyFrom": "2026-12-08T23:00:00.000Z",
+  "notifyUntil": "2026-12-08T23:30:00.000Z",
+  "stopId": "0123456789ABCDEF",
+  "route": "1A",
+  "direction": "O",
+  "serviceType": 1,
+  "stopSequence": 4,
+  "leadMinutes": 10,
+  "stopName": "尖沙咀碼頭"
+}
+```
+
+- `422` `{ "error": "notify_window_closed" }` when a new window's `notifyUntil` is not strictly after the server clock, including an exact end. Checked before KMB metadata and again after that lookup, before insert.
+- `400` `{ "error": "invalid_notify_window" }` when either timestamp is missing, not offset-aware, or `notifyFrom` is not before `notifyUntil`.
+- Same `alertId` with a different trip or window: `409 alert_id_conflict`. Immediate `PUT /alerts/{alertId}` rejects window fields with `400 scheduled_fields_not_allowed`.
+- For a new alert, the window lasts up to 24 hours and must end within the next seven days. Otherwise the server returns `422 notify_window_too_far`.
+
+---
+
 ## 4. Query or Cancel Alert
 
 ```http
@@ -168,6 +219,11 @@ Authorization: Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 ```text
 hkcardash://bus/stop?stopId=0123456789ABCDEF&route=1A&direction=O&serviceType=1&stopSequence=4&alertId=11111111-1111-4111-8111-111111111111
 ```
+
+### Expiry Fields
+
+- Payload `expiresAt` is the tap and deep-link deadline that clients check. For an immediate alert it equals the alert record's `expiresAt`. For a scheduled alert it is the later of `notifyUntil` and ETA + 2 minutes, so a push sent just before the window end can still be opened after it.
+- APNs `apns-expiration` and FCM `android.ttl` control delivery only. Both stop at the earliest of the alert record's `expiresAt` (`notifyUntil` for a scheduled alert), ETA + 2 minutes, and 15 minutes from the send.
 
 ### iOS APNs HTTP/2
 

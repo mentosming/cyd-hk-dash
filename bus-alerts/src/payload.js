@@ -1,5 +1,8 @@
 import { formatHongKongHHmm } from './eta.js';
 
+export const PUSH_ETA_GRACE_SECONDS = 120;
+export const MAX_PUSH_TTL_SECONDS = 900;
+
 export function buildDeepLink({
   scheme,
   stopId,
@@ -20,9 +23,21 @@ export function buildDeepLink({
   return `${scheme}://bus/stop?${params.toString()}`;
 }
 
+/**
+ * Payload `expiresAt` is the tap / deep-link deadline clients enforce.
+ * Immediate alerts keep the stored expiry. A scheduled window constrains
+ * dispatch only, so a push sent just before `notifyUntil` stays tappable
+ * until the later of `notifyUntil` and ETA + grace. Transport deadlines
+ * (APNs expiration, FCM TTL) still use the stored expiry.
+ */
+function notificationDataExpiryMs({ alert, etaMs }) {
+  if (alert.notify_from == null) return alert.expires_at;
+  return Math.max(alert.expires_at, etaMs + PUSH_ETA_GRACE_SECONDS * 1000);
+}
+
 export function buildNotificationContent({ alert, etaMs, appUrlScheme }) {
   const etaIso = new Date(etaMs).toISOString();
-  const expiresAtIso = new Date(alert.expires_at).toISOString();
+  const expiresAtIso = new Date(notificationDataExpiryMs({ alert, etaMs })).toISOString();
   const etaLocalHHmm = formatHongKongHHmm(etaMs);
   const stopName = alert.stop_name;
 
@@ -74,9 +89,6 @@ export function buildApnsPayload({ alert, etaMs, appUrlScheme }) {
     deepLink: content.deepLink,
   };
 }
-
-export const PUSH_ETA_GRACE_SECONDS = 120;
-export const MAX_PUSH_TTL_SECONDS = 900;
 
 /**
  * Builds an Android FCM v1 data-only high-priority message.

@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
+import { AlertStore, formatAlertDto } from '../src/db.js';
 import { generateInstallationSecret, generateUuidV4 } from '../src/crypto.js';
 
 function makeFakeKmb({ stopEtaFn }) {
@@ -540,4 +541,235 @@ test('failing stop is marked polled in finally (no starvation) and ETA eligibili
   assert.deepEqual(deliveredIds, [goodAlert1.alertId]);
   assert.equal(app.store.getAlert(goodAlert1.installId, goodAlert1.alertId).state, 'sent');
   assert.equal(app.store.getAlert(goodAlert2.installId, goodAlert2.alertId).state, 'armed');
+});
+
+test('scheduled KMB window sends the first qualifying ETA inside the notify window and not before it', async (t) => {
+  let nowMs = Date.parse('2026-12-09T06:59:00+08:00');
+  const notifyFromMs = Date.parse('2026-12-09T07:00:00+08:00');
+  const notifyUntilMs = Date.parse('2026-12-09T07:30:00+08:00');
+  const etaMs = Date.parse('2026-12-09T07:35:00+08:00');
+  const sends = [];
+
+  const kmb = makeFakeKmb({
+    stopEtaFn: () => ({
+      type: 'StopETA',
+      data_timestamp: new Date(nowMs - 5000).toISOString(),
+      data: [{
+        co: 'KMB',
+        route: '1A',
+        dir: 'O',
+        service_type: 1,
+        seq: 4,
+        eta: new Date(etaMs).toISOString(),
+        rmk_en: '',
+        rmk_tc: '',
+        rmk_sc: '',
+        data_timestamp: new Date(nowMs - 5000).toISOString(),
+      }],
+    }),
+  });
+
+  const providers = {
+    ios: {
+      async send({ alert }) {
+        sends.push(alert.delivery_event_id);
+        if (sends.length === 1) return { status: 'retryable', reason: 'temporary_rejection' };
+        return { status: 'sent' };
+      },
+    },
+    android: { async send() { return { status: 'sent' }; } },
+  };
+
+  const config = loadConfig({
+    DB_PATH: ':memory:',
+    PORT: '0',
+    RETRY_BASE_DELAY_MS: '1000',
+    RETRY_MAX_DELAY_MS: '1000',
+  });
+  const app = createApp({ config, kmbClient: kmb, providers, now: () => nowMs, autoStartPoller: false });
+  t.after(() => app.close());
+
+  const installId = generateUuidV4();
+  const alertId = generateUuidV4();
+  app.store.upsertInstallation({
+    installId,
+    secretDigest: '0'.repeat(64),
+    platform: 'ios',
+    token: 'c'.repeat(64),
+    nowMs,
+    maxInstallations: 1000,
+  });
+  const created = app.store.createAlertTransactional({
+    installId,
+    alertId,
+    stopId: '0123456789ABCDEF',
+    route: '1A',
+    direction: 'O',
+    serviceType: 1,
+    requestedStopSequence: 4,
+    stopSequence: 4,
+    stopName: '尖沙咀碼頭',
+    leadMinutes: 10,
+    notifyFromMs,
+    nowMs,
+    expiresAtMs: notifyUntilMs,
+    maxActivePerInstall: 5,
+    maxGlobalActive: 1000,
+  });
+  assert.equal(created.status, 'created');
+
+  await app.poller.runTick();
+  assert.equal(kmb.etaCalls.length, 0);
+  assert.equal(sends.length, 0);
+  assert.equal(app.store.getAlert(installId, alertId).state, 'armed');
+
+  nowMs = Date.parse('2026-12-09T07:25:00+08:00');
+  await app.poller.runTick();
+  assert.equal(kmb.etaCalls.length, 1);
+  assert.equal(sends.length, 1);
+  assert.equal(app.store.getAlert(installId, alertId).state, 'armed');
+
+  nowMs += 1000;
+  await app.poller.runTick();
+  assert.equal(sends.length, 2);
+  assert.equal(sends[0], sends[1]);
+  assert.equal(app.store.getAlert(installId, alertId).state, 'sent');
+
+  await app.poller.runTick();
+  assert.equal(sends.length, 2);
+  assert.equal(kmb.etaCalls.length, 2);
+});
+
+test('scheduled alert already inside the lead at window start sends then', async (t) => {
+  const nowMs = Date.parse('2026-12-09T07:00:00+08:00');
+  const etaMs = Date.parse('2026-12-09T07:05:00+08:00');
+  const sends = [];
+  const kmb = makeFakeKmb({
+    stopEtaFn: () => ({
+      data_timestamp: new Date(nowMs - 1000).toISOString(),
+      data: [{
+        route: '1A', dir: 'O', service_type: 1, seq: 4,
+        eta: new Date(etaMs).toISOString(),
+        rmk_en: '', rmk_tc: '', rmk_sc: '',
+        data_timestamp: new Date(nowMs - 1000).toISOString(),
+      }],
+    }),
+  });
+  const app = createApp({
+    config: loadConfig({ DB_PATH: ':memory:', PORT: '0' }),
+    kmbClient: kmb,
+    providers: {
+      ios: { async send() { sends.push(1); return { status: 'sent' }; } },
+      android: { async send() { return { status: 'sent' }; } },
+    },
+    now: () => nowMs,
+    autoStartPoller: false,
+  });
+  t.after(() => app.close());
+  const installId = generateUuidV4();
+  const alertId = generateUuidV4();
+  app.store.upsertInstallation({
+    installId,
+    secretDigest: '0'.repeat(64),
+    platform: 'ios',
+    token: 'c'.repeat(64),
+    nowMs,
+    maxInstallations: 10,
+  });
+  app.store.createAlertTransactional({
+    installId,
+    alertId,
+    stopId: '0123456789ABCDEF',
+    route: '1A',
+    direction: 'O',
+    serviceType: 1,
+    requestedStopSequence: 4,
+    stopSequence: 4,
+    stopName: '尖沙咀碼頭',
+    leadMinutes: 10,
+    notifyFromMs: nowMs,
+    nowMs,
+    expiresAtMs: Date.parse('2026-12-09T07:30:00+08:00'),
+    maxActivePerInstall: 5,
+    maxGlobalActive: 10,
+  });
+  await app.poller.runTick();
+  assert.equal(sends.length, 1);
+  assert.equal(app.store.getAlert(installId, alertId).state, 'sent');
+});
+
+test('legacy database gains nullable notify_from without rewriting existing immediate alerts', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bus-alerts-notify-from-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const dbPath = path.join(tmpDir, 'legacy.sqlite');
+  const nowMs = Date.parse('2026-12-09T01:00:00.000Z');
+
+  const legacyDb = new DatabaseSync(dbPath);
+  legacyDb.exec(`
+    CREATE TABLE installations (
+      id TEXT PRIMARY KEY,
+      secret_digest TEXT NOT NULL,
+      platform TEXT NOT NULL CHECK(platform IN ('ios', 'android')),
+      token TEXT NOT NULL,
+      token_disabled INTEGER NOT NULL DEFAULT 0,
+      token_disabled_reason TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE alerts (
+      id TEXT NOT NULL,
+      installation_id TEXT NOT NULL REFERENCES installations(id),
+      stop_id TEXT NOT NULL,
+      route TEXT NOT NULL,
+      direction TEXT NOT NULL CHECK(direction IN ('O', 'I')),
+      service_type INTEGER NOT NULL,
+      requested_stop_sequence INTEGER,
+      stop_sequence INTEGER NOT NULL,
+      stop_name TEXT NOT NULL,
+      lead_minutes INTEGER NOT NULL CHECK(lead_minutes IN (3, 5, 10)),
+      state TEXT NOT NULL CHECK(state IN ('armed', 'sending', 'sent', 'cancelled', 'expired', 'failed')),
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      last_polled_at INTEGER,
+      next_retry_at INTEGER,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      delivery_event_id TEXT,
+      matched_eta_at TEXT,
+      sent_at INTEGER,
+      cancelled_at INTEGER,
+      failure_reason TEXT,
+      PRIMARY KEY (installation_id, id)
+    );
+  `);
+  const installId = generateUuidV4();
+  const alertId = generateUuidV4();
+  legacyDb.prepare(`
+    INSERT INTO installations (id, secret_digest, platform, token, token_disabled, created_at, updated_at)
+    VALUES (?, ?, 'ios', ?, 0, ?, ?)
+  `).run(installId, '0'.repeat(64), 'c'.repeat(64), nowMs, nowMs);
+  legacyDb.prepare(`
+    INSERT INTO alerts (
+      id, installation_id, stop_id, route, direction, service_type,
+      requested_stop_sequence, stop_sequence, stop_name, lead_minutes,
+      state, created_at, expires_at, updated_at
+    ) VALUES (?, ?, '0123456789ABCDEF', '1A', 'O', 1, 4, 4, '尖沙咀碼頭', 5, 'armed', ?, ?, ?)
+  `).run(alertId, installId, nowMs, nowMs + 60 * 60 * 1000, nowMs);
+  legacyDb.close();
+
+  const first = new AlertStore(dbPath);
+  const second = new AlertStore(dbPath);
+  t.after(() => {
+    first.close();
+    second.close();
+  });
+
+  const cols = second.db.prepare('PRAGMA table_info(alerts)').all().map((col) => col.name);
+  assert.ok(cols.includes('notify_from'));
+  const row = second.getAlert(installId, alertId);
+  assert.equal(row.notify_from, null);
+  assert.equal(row.state, 'armed');
+  const dto = formatAlertDto(row);
+  assert.equal(dto.notifyFrom, undefined);
+  assert.equal(dto.expiresAt, new Date(row.expires_at).toISOString());
 });

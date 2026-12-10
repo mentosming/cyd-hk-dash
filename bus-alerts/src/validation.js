@@ -3,6 +3,7 @@ const ROUTE_RE = /^[0-9A-Za-z]{1,8}$/;
 const POSITIVE_INT_STR_RE = /^[1-9][0-9]{0,9}$/;
 const IOS_TOKEN_RE = /^[0-9a-fA-F]{32,256}$/;
 const ANDROID_TOKEN_RE = /^[\x21-\x7E]{20,4096}$/;
+const OFFSET_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 export const MAX_SERVICE_TYPE = 999;
 export const MAX_STOP_SEQUENCE = 9999;
@@ -25,6 +26,15 @@ export function normalizePositiveInt(value, maxVal) {
     return parsed;
   }
   return null;
+}
+
+export function parseOffsetIsoTimestamp(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!OFFSET_ISO_RE.test(trimmed)) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  return ms;
 }
 
 export function validateInstallationBody(body) {
@@ -57,6 +67,10 @@ export function validateInstallationBody(body) {
 export function validateAlertBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, error: 'invalid_body', message: 'Request body must be a JSON object.' };
+  }
+
+  if (Object.hasOwn(body, 'notifyFrom') || Object.hasOwn(body, 'notifyUntil')) {
+    return { ok: false, error: 'scheduled_fields_not_allowed', message: 'Use /scheduled-alerts for a notification window.' };
   }
 
   const { stopId, route, direction, serviceType, stopSequence, leadMinutes } = body;
@@ -98,6 +112,41 @@ export function validateAlertBody(body) {
       serviceType,
       stopSequence: normalizedStopSequence,
       leadMinutes,
+    },
+  };
+}
+
+/**
+ * Scheduled arm: same trip fields as an immediate alert, plus a notify window.
+ * leadMinutes is optional and defaults to 5. notifyUntil is exclusive.
+ * Whether the window end is still in the future is checked by the caller after
+ * idempotent replay, so an expired exact window can still be replayed.
+ */
+export function validateScheduledAlertBody(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: 'invalid_body', message: 'Request body must be a JSON object.' };
+  }
+
+  const { notifyFrom, notifyUntil, leadMinutes = 5, ...trip } = body;
+  const base = validateAlertBody({ ...trip, leadMinutes });
+  if (!base.ok) return base;
+
+  const notifyFromMs = parseOffsetIsoTimestamp(notifyFrom);
+  const notifyUntilMs = parseOffsetIsoTimestamp(notifyUntil);
+  if (notifyFromMs === null || notifyUntilMs === null || notifyFromMs >= notifyUntilMs) {
+    return {
+      ok: false,
+      error: 'invalid_notify_window',
+      message: 'notifyFrom and notifyUntil must be offset-aware ISO-8601 timestamps with notifyFrom < notifyUntil.',
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...base.value,
+      notifyFromMs,
+      notifyUntilMs,
     },
   };
 }

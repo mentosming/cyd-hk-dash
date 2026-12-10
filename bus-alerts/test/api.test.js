@@ -592,3 +592,166 @@ test('polling config derivation/validation and transactional distinct-stop capac
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(stopEtaRequests, 0, 'Arming alerts must not trigger immediate per-arm wake polling');
 });
+
+test('scheduled alert contract: window replay, exact end, and legacy immediate path', async (t) => {
+  let routeStopCalls = 0;
+  const kmbStub = await startStubKmbServer((req, res) => {
+    if (req.url.startsWith('/v1/transport/kmb/route-stop/')) routeStopCalls += 1;
+    if (req.url === '/v1/transport/kmb/route-stop/1A/outbound/1') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [{ route: '1A', bound: 'O', service_type: '1', seq: '4', stop: '0123456789ABCDEF' }],
+      }));
+      return;
+    }
+    if (req.url === '/v1/transport/kmb/stop/0123456789ABCDEF') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: { stop: '0123456789ABCDEF', name_tc: '尖沙咀碼頭', name_en: 'STAR FERRY' } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(() => kmbStub.close());
+
+  let fakeNow = Date.parse('2026-12-09T06:40:00+08:00');
+  const config = loadConfig({
+    HOST: '127.0.0.1',
+    PORT: '0',
+    DB_PATH: ':memory:',
+    KMB_BASE_URL: kmbStub.baseUrl,
+    INSTALL_RATE_LIMIT_MAX: '50',
+  });
+  const app = createApp({
+    config,
+    now: () => fakeNow,
+    autoStartPoller: false,
+    providers: {
+      ios: { send: async () => ({ status: 'sent' }), isConfigured: () => true },
+      android: { send: async () => ({ status: 'sent' }), isConfigured: () => true },
+    },
+  });
+  const bound = await app.start();
+  t.after(() => app.close());
+  const baseUrl = `http://${bound.host}:${bound.port}`;
+
+  const installId = generateUuidV4();
+  const secret = generateInstallationSecret();
+  const reg = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}`, {
+    secret,
+    body: { platform: 'ios', token: 'd'.repeat(64) },
+  });
+  assert.equal(reg.status, 201);
+
+  const alertId = generateUuidV4();
+  const windowBody = {
+    stopId: '0123456789ABCDEF',
+    route: '1A',
+    direction: 'O',
+    serviceType: 1,
+    stopSequence: 4,
+    leadMinutes: 10,
+    notifyFrom: '2026-12-09T07:00:00+08:00',
+    notifyUntil: '2026-12-09T07:30:00+08:00',
+  };
+  const created = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/scheduled-alerts/${alertId}`, {
+    secret,
+    body: windowBody,
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.json.leadMinutes, 10);
+  assert.equal(created.json.expiresAt, created.json.notifyUntil);
+  assert.equal(created.json.notifyFrom, '2026-12-08T23:00:00.000Z');
+  assert.equal(created.json.notifyUntil, '2026-12-08T23:30:00.000Z');
+  assert.equal(routeStopCalls, 1);
+
+  const omittedLeadId = generateUuidV4();
+  const defaultLead = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/scheduled-alerts/${omittedLeadId}`, {
+    secret,
+    body: {
+      stopId: '0123456789ABCDEF',
+      route: '1A',
+      direction: 'O',
+      serviceType: 1,
+      stopSequence: 4,
+      notifyFrom: '2026-12-09T07:00:00+08:00',
+      notifyUntil: '2026-12-09T07:30:00+08:00',
+    },
+  });
+  assert.equal(defaultLead.status, 201);
+  assert.equal(defaultLead.json.leadMinutes, 5);
+
+  const legacy = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/alerts/${generateUuidV4()}`, {
+    secret,
+    body: {
+      stopId: '0123456789ABCDEF',
+      route: '1A',
+      direction: 'O',
+      serviceType: 1,
+      stopSequence: 4,
+      leadMinutes: 5,
+    },
+  });
+  assert.equal(legacy.status, 201);
+  assert.equal(legacy.json.notifyFrom, undefined);
+  assert.equal(legacy.json.notifyUntil, undefined);
+
+  const misrouted = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/alerts/${generateUuidV4()}`, {
+    secret,
+    body: windowBody,
+  });
+  assert.equal(misrouted.status, 400);
+  assert.equal(misrouted.json.error, 'scheduled_fields_not_allowed');
+
+  for (const bounds of [
+    { notifyUntil: '2026-12-10T07:01:00+08:00' },
+    { notifyFrom: '2026-12-16T07:00:00+08:00', notifyUntil: '2026-12-16T07:30:00+08:00' },
+  ]) {
+    const tooFar = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/scheduled-alerts/${generateUuidV4()}`, {
+      secret,
+      body: { ...windowBody, ...bounds },
+    });
+    assert.equal(tooFar.status, 422);
+    assert.equal(tooFar.json.error, 'notify_window_too_far');
+  }
+  assert.equal(routeStopCalls, 1);
+
+  const conflict = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/scheduled-alerts/${alertId}`, {
+    secret,
+    body: { ...windowBody, notifyUntil: '2026-12-09T07:31:00+08:00' },
+  });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.json.error, 'alert_id_conflict');
+
+  app.store.expireArmedAlerts(Date.parse('2026-12-09T07:30:00+08:00'));
+  const expiredRow = app.store.getAlert(installId, alertId);
+  assert.equal(expiredRow.state, 'expired');
+
+  fakeNow = Date.parse('2026-12-09T08:00:00+08:00');
+  const callsBeforeReplay = routeStopCalls;
+  const replay = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/scheduled-alerts/${alertId}`, {
+    secret,
+    body: windowBody,
+  });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.json.state, 'expired');
+  assert.equal(routeStopCalls, callsBeforeReplay);
+
+  const closed = await apiRequest(baseUrl, 'PUT', `/v1/installations/${installId}/scheduled-alerts/${generateUuidV4()}`, {
+    secret,
+    body: {
+      ...windowBody,
+      notifyFrom: '2026-12-09T07:00:00+08:00',
+      notifyUntil: '2026-12-09T08:00:00+08:00',
+    },
+  });
+  assert.equal(closed.status, 422);
+  assert.equal(closed.json.error, 'notify_window_closed');
+  assert.equal(routeStopCalls, callsBeforeReplay);
+
+  const fetched = await apiRequest(baseUrl, 'GET', `/v1/installations/${installId}/alerts/${alertId}`, { secret });
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.json.state, 'expired');
+  const scheduledGet = await apiRequest(baseUrl, 'GET', `/v1/installations/${installId}/scheduled-alerts/${alertId}`, { secret });
+  assert.equal(scheduledGet.status, 405);
+});
