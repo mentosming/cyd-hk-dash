@@ -642,3 +642,90 @@ test('APNs expiration and FCM TTL honor actual expiry without a 30s floor past m
     await provider.close();
   }
 });
+
+test('scheduled push stays tappable until ETA + grace while APNs expiration and FCM TTL stop at window end; immediate payload unchanged', async () => {
+  const notifyFromMs = Date.parse('2026-12-09T07:00:00+08:00');
+  const notifyUntilMs = Date.parse('2026-12-09T07:30:00+08:00');
+  const etaMs = Date.parse('2026-12-09T07:35:00+08:00');
+  const sendNowMs = Date.parse('2026-12-09T07:29:00+08:00');
+  const tapAtMs = Date.parse('2026-12-09T07:31:00+08:00');
+  const tapExpiryMs = Date.parse('2026-12-09T07:37:00+08:00');
+  const windowEndSec = Math.floor(notifyUntilMs / 1000);
+  assert.equal(etaMs + PUSH_ETA_GRACE_SECONDS * 1000, tapExpiryMs, 'shared 2 minute ETA grace');
+
+  const scheduled = makeAlert({ notify_from: notifyFromMs, expires_at: notifyUntilMs, lead_minutes: 10 });
+  const immediate = makeAlert({ notify_from: null, expires_at: notifyUntilMs, lead_minutes: 10 });
+
+  // FCM: data expiresAt is the tap deadline; android.ttl still ends at the window end.
+  const fcmScheduled = buildFcmMessage({
+    alert: scheduled,
+    token: 'fake_fcm_token',
+    etaMs,
+    nowMs: sendNowMs,
+    appUrlScheme: 'hkcardash',
+  });
+  assert.equal(fcmScheduled.message.data.expiresAt, new Date(tapExpiryMs).toISOString());
+  assert.ok(Date.parse(fcmScheduled.message.data.expiresAt) > tapAtMs, 'tap at 07:31 must still open the stop');
+  assert.equal(fcmScheduled.message.data.etaAt, new Date(etaMs).toISOString());
+  assert.equal(fcmScheduled.message.android.ttl, '60s');
+
+  const fcmImmediate = buildFcmMessage({
+    alert: immediate,
+    token: 'fake_fcm_token',
+    etaMs,
+    nowMs: sendNowMs,
+    appUrlScheme: 'hkcardash',
+  });
+  assert.equal(fcmImmediate.message.data.expiresAt, new Date(notifyUntilMs).toISOString());
+  assert.equal(fcmImmediate.message.android.ttl, '60s');
+
+  // Scheduled send whose ETA + grace falls before the window end keeps the window end.
+  const earlyNowMs = Date.parse('2026-12-09T07:05:00+08:00');
+  const earlyEtaMs = Date.parse('2026-12-09T07:10:00+08:00');
+  const fcmEarly = buildFcmMessage({
+    alert: scheduled,
+    token: 'fake_fcm_token',
+    etaMs: earlyEtaMs,
+    nowMs: earlyNowMs,
+    appUrlScheme: 'hkcardash',
+  });
+  assert.equal(fcmEarly.message.data.expiresAt, new Date(notifyUntilMs).toISOString());
+  assert.equal(fcmEarly.message.android.ttl, `${5 * 60 + PUSH_ETA_GRACE_SECONDS}s`);
+
+  // APNs: body expiresAt is the tap deadline; apns-expiration stays at the window end.
+  const sent = [];
+  const provider = new ApnsProvider(makeApnsConfig(), {
+    now: () => sendNowMs,
+    http2Connect: () => new FakeHttp2Session((stream, headers, body) => {
+      sent.push({
+        expiration: headers['apns-expiration'],
+        payload: JSON.parse(body.toString('utf8')),
+      });
+      queueMicrotask(() => {
+        stream.emit('response', { ':status': 200 });
+        stream.emit('end');
+      });
+    }),
+  });
+
+  try {
+    assert.deepEqual(
+      await provider.send({ alert: scheduled, token: 'dev_token_scheduled', etaMs, nowMs: sendNowMs }),
+      { status: 'sent' },
+    );
+    assert.deepEqual(
+      await provider.send({ alert: immediate, token: 'dev_token_immediate', etaMs, nowMs: sendNowMs }),
+      { status: 'sent' },
+    );
+  } finally {
+    await provider.close();
+  }
+
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].payload.expiresAt, new Date(tapExpiryMs).toISOString());
+  assert.equal(sent[0].payload.etaAt, new Date(etaMs).toISOString());
+  assert.equal(Number(sent[0].expiration), windowEndSec);
+  assert.ok(Number(sent[0].expiration) <= windowEndSec);
+  assert.equal(sent[1].payload.expiresAt, new Date(notifyUntilMs).toISOString());
+  assert.equal(Number(sent[1].expiration), windowEndSec);
+});
