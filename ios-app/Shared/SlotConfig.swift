@@ -11,7 +11,10 @@ struct RouteOption: Identifiable, Equatable {
 }
 
 enum SlotConfig {
+    /// The classic 主要幹道 page slots (always fetched — the 今日 tab shows them).
     static let configurableSlots: [UInt8] = [7, 8, 9]
+    /// Route cards in a v3 screen layout may use any slot in 7…12.
+    static let extendedSlots: ClosedRange<UInt8> = 7...12
 
     /// Common LOCATION→DESTINATION pairs (verified in the live JTI v2 feed).
     static let options: [RouteOption] = [
@@ -35,22 +38,30 @@ enum SlotConfig {
 
     private static let defaults: [UInt8: String] = [
         7: "SJ1|LRT", 8: "SJ2|TCT", 9: "SJ2|TSCA",
+        10: "SJ1|SMT", 11: "N08|TKOT", 12: "H4|ABT",
     ]
 
     static func selected(slot: UInt8) -> RouteOption {
-        let key = AppGroup.defaults.string(forKey: "slot\(slot)") ?? defaults[slot]!
+        let fallback = defaults[slot] ?? defaults[7]!
+        let key = AppGroup.defaults.string(forKey: "slot\(slot)") ?? fallback
         return options.first { $0.id == key }
-            ?? options.first { $0.id == defaults[slot]! }!
+            ?? options.first { $0.id == fallback }!
     }
 
     static func setSelected(slot: UInt8, option: RouteOption) {
         AppGroup.defaults.set(option.id, forKey: "slot\(slot)")
     }
 
-    /// Full slot list for the journey fetch: fixed harbour slots + configured.
+    /// Full slot list for the journey fetch: fixed harbour slots + the classic
+    /// configurable trio + any extra route-card slots (10…12) the v3 screen
+    /// layout references.
     static func journeySlots() -> [(slot: UInt8, location: String, destination: String)] {
         var slots = DashProtocol.fixedSlots
-        for s in configurableSlots {
+        var wanted = Set(configurableSlots)
+        if let layout = ScreenLayout.load() {
+            wanted.formUnion(layout.routeSlots)
+        }
+        for s in wanted.sorted() {
             let opt = selected(slot: s)
             slots.append((s, opt.location, opt.destination))
         }

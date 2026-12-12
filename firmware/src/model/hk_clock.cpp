@@ -54,6 +54,15 @@ void onTimeSync(uint32_t epochUtc, int16_t tzMin, uint8_t phFlags) {
   save();
 }
 
+void onNtpSync(uint32_t epochUtc) {
+  g_epochUtcAtAnchor = epochUtc;
+  g_anchorMs = millis();
+  // g_tzMin / g_phFlags / g_phFlagsDay untouched — flags stay valid for the
+  // local date they were issued for.
+  g_sync = Sync::SYNCED;
+  save();
+}
+
 Sync syncState() { return g_sync; }
 
 uint32_t epochUtc() { return g_sync == Sync::NEVER ? 0 : epochUtcNow(); }

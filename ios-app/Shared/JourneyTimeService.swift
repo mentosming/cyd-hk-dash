@@ -1,9 +1,15 @@
 // Fetches TD Journey Time Indicators v2 XML and maps the configured
-// slot pairs into protocol entries. Note: the feed uses a default XML
-// namespace; XMLParser (namespaces off) reports plain element names.
+// slot pairs into protocol entries.
+//
+// Parsing is a manual string scan, NOT NSXMLParser: on iOS 27 the
+// Foundation/libxml2 delegate bridging over-releases the attributes
+// dictionary when driven from a Swift Concurrency thread (SIGSEGV in
+// objc_release under parser(_:didStartElement:...), seen in the field).
+// The feed is flat <jtis_journey_time> blocks, so scanning is simpler AND
+// immune. (The feed's default XML namespace is also a non-issue this way.)
 import Foundation
 
-final class JourneyTimeService: NSObject {
+final class JourneyTimeService {
     static let url = URL(string: "https://resource.data.one.gov.hk/td/jss/Journeytimev2.xml")!
 
     struct Record {
@@ -15,11 +21,6 @@ final class JourneyTimeService: NSObject {
         var captureDate = ""
     }
 
-    private var records: [Record] = []
-    private var current: Record?
-    private var currentElement = ""
-    private var currentText = ""
-
     func fetch() async throws -> (captureEpoch: UInt32, entries: [DashProtocol.JourneyEntry]) {
         var req = URLRequest(url: Self.url)
         req.timeoutInterval = 15
@@ -28,10 +29,7 @@ final class JourneyTimeService: NSObject {
     }
 
     func parse(_ data: Data) -> (captureEpoch: UInt32, entries: [DashProtocol.JourneyEntry]) {
-        records = []
-        let parser = XMLParser(data: data)
-        parser.delegate = self
-        parser.parse()
+        let records = Self.scanRecords(String(decoding: data, as: UTF8.self))
 
         var byPair: [String: Record] = [:]
         var captureEpoch = UInt32(Date().timeIntervalSince1970)
@@ -63,36 +61,36 @@ final class JourneyTimeService: NSObject {
         }
         return (captureEpoch, entries)
     }
-}
 
-extension JourneyTimeService: XMLParserDelegate {
-    func parser(_ parser: XMLParser, didStartElement elementName: String,
-                namespaceURI: String?, qualifiedName: String?,
-                attributes: [String: String]) {
-        if elementName == "jtis_journey_time" { current = Record() }
-        currentElement = elementName
-        currentText = ""
-    }
+    // MARK: manual scan
 
-    func parser(_ parser: XMLParser, foundCharacters string: String) {
-        currentText += string
-    }
-
-    func parser(_ parser: XMLParser, didEndElement elementName: String,
-                namespaceURI: String?, qualifiedName: String?) {
-        guard current != nil else { return }
-        let text = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch elementName {
-        case "LOCATION_ID": current?.location = text
-        case "DESTINATION_ID": current?.destination = text
-        case "JOURNEY_TYPE": current?.journeyType = text
-        case "JOURNEY_DATA": current?.journeyData = text
-        case "COLOUR_ID": current?.colourID = text
-        case "CAPTURE_DATE": current?.captureDate = text
-        case "jtis_journey_time":
-            if let r = current { records.append(r) }
-            current = nil
-        default: break
+    /// All <jtis_journey_time> blocks → Records. Tag names are literal —
+    /// the feed declares a default namespace, so elements carry no prefix.
+    static func scanRecords(_ xml: String) -> [Record] {
+        var records: [Record] = []
+        var cursor = xml.startIndex
+        while let open = xml.range(of: "<jtis_journey_time>", range: cursor..<xml.endIndex),
+              let close = xml.range(of: "</jtis_journey_time>",
+                                    range: open.upperBound..<xml.endIndex) {
+            let block = xml[open.upperBound..<close.lowerBound]
+            var r = Record()
+            r.location = tagText("LOCATION_ID", in: block)
+            r.destination = tagText("DESTINATION_ID", in: block)
+            r.journeyType = tagText("JOURNEY_TYPE", in: block)
+            r.journeyData = tagText("JOURNEY_DATA", in: block)
+            r.colourID = tagText("COLOUR_ID", in: block)
+            r.captureDate = tagText("CAPTURE_DATE", in: block)
+            records.append(r)
+            cursor = close.upperBound
         }
+        return records
+    }
+
+    private static func tagText(_ name: String, in block: Substring) -> String {
+        guard let o = block.range(of: "<\(name)>"),
+              let c = block.range(of: "</\(name)>", range: o.upperBound..<block.endIndex)
+        else { return "" }
+        return block[o.upperBound..<c.lowerBound]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
