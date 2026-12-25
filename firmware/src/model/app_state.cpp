@@ -23,6 +23,9 @@ AppState snapshot() {
   g_state.fuelDirty = false;
   g_state.slotNamesDirty = false;
   g_state.linkDirty = false;
+  g_state.screenCfgDirty = false;
+  g_state.widgetsDirty = false;
+  g_state.orientationDirty = false;
   xSemaphoreGive(g_mutex);
   return copy;
 }

@@ -5,6 +5,15 @@
 
 #include "ui_internal.h"
 
+#if !defined(ESP32_2432S028R)
+// Capacitive-touch boards (GT911 etc.) need no calibration — stub the API.
+namespace calibrate {
+void loadFromNVS() {}
+void start() {}
+bool isActive() { return false; }
+}  // namespace calibrate
+#else
+
 namespace calibrate {
 namespace {
 
@@ -111,3 +120,5 @@ void start() {
 }
 
 }  // namespace calibrate
+
+#endif  // ESP32_2432S028R
