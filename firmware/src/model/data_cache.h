@@ -10,5 +10,8 @@ void saveIfDue();             // rate-limited periodic save (call from loop)
 void saveMetersNow();         // meters/fuel writes are rare — persist immediately
 void saveFuelNow();
 void saveSlotNames();
+void saveScreenCfgNow();      // v3 layout: config class, persist immediately
+void saveWidgetsNow();        // v3 widget store (labels change rarely; data also
+                              // rides the rate-limited saveIfDue batch)
 
 }  // namespace datacache

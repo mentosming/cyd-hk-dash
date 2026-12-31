@@ -4,6 +4,7 @@
 #include <Arduino.h>
 
 #include "../ble/protocol.h"
+#include "widget_store.h"
 
 struct AppState {
   // Journey
@@ -21,6 +22,12 @@ struct AppState {
   uint32_t fuelReceivedMs = 0;
   // Route display names for slots 7-9 (from SlotNames payload / NVS)
   char slotNames[proto::kMaxSlots + 1][proto::kSlotNameMax + 1] = {};
+  // v3: phone-authored page/card layout. When !screenCfgValid the UI builds
+  // the baked default layout (identical to the classic four pages).
+  proto::ScreenConfig screenCfg{};
+  bool screenCfgValid = false;
+  // v3: latest data + label per configured widget card, keyed (type, instance)
+  WidgetStore widgets{};
   // Link
   bool connected = false;
   bool subscribed = false;
@@ -29,6 +36,8 @@ struct AppState {
   uint32_t showPasskey = 0;
   // Force the QR pairing overlay open (long-press the BT dot)
   bool forceQR = false;
+  // v3: phone-requested screen orientation (ui::Orientation); applied by UI task
+  uint8_t orientationReq = 0;
 
   // Dirty flags set by BLE task, cleared by UI task
   volatile bool journeyDirty = false;
@@ -36,6 +45,10 @@ struct AppState {
   volatile bool fuelDirty = false;
   volatile bool slotNamesDirty = false;
   volatile bool linkDirty = false;
+  // v3: layout must be rebuilt / widget cards must repaint
+  volatile bool screenCfgDirty = false;
+  volatile bool widgetsDirty = false;
+  volatile bool orientationDirty = false;  // phone changed orientation
 };
 
 namespace appstate {

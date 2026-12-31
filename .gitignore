@@ -4,3 +4,6 @@
 *.xcodeproj/project.xcworkspace/xcuserdata/
 DerivedData/
 build/
+tools/NotoSansTC-Regular.otf
+.DS_Store
+*.bak

@@ -1,0 +1,11 @@
+# CYD-DASH two-OTA-slot table for the 4MB ESP32-2432S028R.
+# nvs/otadata/app0 offsets are IDENTICAL to Arduino's huge_app.csv, so a
+# NON-erasing reflash from the old single-slot layout preserves NVS (pairing
+# token, BLE address, touch calibration). Erase path = re-pair via QR.
+# SPIFFS dropped: nothing uses it (Preferences lives in the nvs partition).
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x5000
+otadata,  data, ota,      0xE000,   0x2000
+app0,     app,  ota_0,    0x10000,  0x1F0000
+app1,     app,  ota_1,    0x200000, 0x1F0000
+coredump, data, coredump, 0x3F0000, 0x10000
